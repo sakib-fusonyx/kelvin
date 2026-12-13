@@ -1,6 +1,7 @@
 """
 PULSE in the cloud: device voice + data, and a control page with a volume slider.
 Environment variables: OPENROUTER_API_KEY, KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN
+Optional: GROQ_API_KEY (for faster Whisper STT; falls back to free Google STT if unset)
 """
 import asyncio, json, os, re, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,8 @@ function connect(){ws&&ws.close();localStorage.setItem("kkey",$("key").value);
   if(m.backup){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(m.backup)],{type:"application/json"}));a.download="pulse-backup-"+new Date().toISOString().slice(0,10)+".json";a.click()}
   if("volume" in m){$("vol").value=m.volume;$("vn").textContent=m.volume}
   if(m.temps)$("temps").textContent=m.temps.map((t,i)=>"T"+(i+1)+": "+(t==null?"--":t.toFixed(1)+" C")).join("\\n")+"\\nData age: "+(m.age==null?"none yet":m.age+" s");
-  if(m.answer)$("log").textContent+="Pulse: "+m.answer+"\\n"}}
+  if(m.answer)$("log").textContent+="Pulse: "+m.answer+"\\n";
+  if(m.log)$("log").textContent+=m.log+"\\n"}}
 $("go").onclick=connect;
 $("bk").onclick=()=>ws&&ws.send(JSON.stringify({backup:true}));
 $("vol").oninput=()=>$("vn").textContent=$("vol").value;
@@ -64,6 +66,8 @@ def find_alerts(msg, hot):
     if event:
         what = {"no probe": "is unplugged", "FAULT": "has a fault", "BOARD ERROR": "has a board error"}
         return f"Warning. Channel T{event[1]} {what[event[2]]}."
+    if msg.startswith("#"):
+        return None
     parts, limit, new = msg.split(","), k.latest["alarm"], []
     if len(parts) != 6 or limit is None:
         return None
@@ -85,6 +89,17 @@ async def main():
     client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
     model = k.MODEL
     state = {"volume": saved_volume()}
+    ui_clients = set()
+
+    async def notify_ui(payload):
+        if not ui_clients:
+            return
+        msg = json.dumps(payload)
+        for u in list(ui_clients):
+            try:
+                await u.send(msg)
+            except Exception:
+                ui_clients.discard(u)
 
     async def device(ws):
         pcm, recording, tasks, hot = bytearray(), False, set(), set()
@@ -99,25 +114,24 @@ async def main():
 
         async def answer(audio):
             async with lock:
-                await v.reply(ws, audio, client, model)
+                await v.reply(ws, audio, client, model, notify=notify_ui)
 
         async def alert(text):
             async with lock:
                 while recording:
                     await asyncio.sleep(0.5)
                 print("Alert:", text, flush=True)
+                await notify_ui({"log": f"Alert: {text}"})
                 try:
                     await ws.send("say")
                     await ws.send("emo surprised")
                     for part in v.split_text(text):
-                        res = await asyncio.to_thread(
-                            client.audio.speech.create, model=k.SPEECH_MODEL,
-                            input=part, response_format="pcm")
-                        sound = v.to_robot_audio(await asyncio.to_thread(res.read))
+                        sound = await v.speak_pcm(part)
                         for i in range(0, len(sound), 1024):
                             await ws.send(sound[i:i + 1024])
                 except Exception as e:
                     print("Alert error:", e, flush=True)
+                    await notify_ui({"log": f"Alert error: {e}"})
                 finally:
                     try:
                         await ws.send("end")
@@ -151,6 +165,7 @@ async def main():
                 await ws.send(json.dumps({"temps": k.latest["temps"], "age": age}))
                 await asyncio.sleep(2)
 
+        ui_clients.add(ws)
         await ws.send(json.dumps({"volume": state["volume"]}))
         ticker = asyncio.create_task(status())
         try:
@@ -169,6 +184,7 @@ async def main():
                         answer = f"AI error: {e}"
                     await ws.send(json.dumps({"answer": re.sub(r"\[\w+\]", "", answer or "").strip()}))
         finally:
+            ui_clients.discard(ws)
             ticker.cancel()
 
     async def handler(ws):

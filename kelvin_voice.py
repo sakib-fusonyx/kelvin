@@ -1,16 +1,21 @@
 """
-KELVIN voice server. Keep it in the same folder as kelvin_brain.py.
-  pip install groq pyserial websockets numpy scipy
+PULSE voice server. Keep it in the same folder as kelvin_brain.py.
+  pip install -r requirements.txt
   python kelvin_voice.py            (or: python kelvin_voice.py COM9)
 """
 import asyncio, io, os, re, sys, threading, wave
+import av
+import edge_tts
 import numpy as np
+import speech_recognition as sr
 import websockets
-from scipy.signal import butter, resample_poly, sosfilt
+from scipy.signal import butter, sosfilt
 import kelvin_brain as k
 
-VOICE = "austin"          # autumn, diana, hannah, austin, daniel, troy
 VOICE_LEVEL = 12000       # louder: 14000, crackly: 9000
+TTS_VOICE = os.environ.get("TTS_VOICE", "en-US-AriaNeural")
+GROQ_STT_MODEL = "whisper-large-v3-turbo"
+
 k.SYSTEM += """
 Your reply is spoken aloud: under 180 characters, plain sentences, no lists or symbols.
 Start with one mood tag: [neutral] [happy] [excited] [sad] [surprised] [love]."""
@@ -26,52 +31,96 @@ def split_text(text, limit=195):
     return (parts + [cur] if cur else parts)[:3]
 
 
-def to_robot_audio(wav):
-    """Groq WAV -> 16 kHz mono PCM, bass cut and loudness set."""
-    channels = int.from_bytes(wav[22:24], "little")
-    rate = int.from_bytes(wav[24:28], "little")
-    data = wav[wav.find(b"data") + 8:]
-    x = np.frombuffer(data[:len(data) // (2 * channels) * (2 * channels)], "<i2").astype(float)
-    x = x.reshape(-1, channels).mean(axis=1)
-    x = resample_poly(x, 16000, rate)
+def to_robot_audio_16k(pcm_16k):
+    """High-pass, normalize RMS, and soft-clip 16 kHz mono s16 PCM for the ESP32."""
+    if len(pcm_16k) < 4:
+        return b""
+    x = np.frombuffer(pcm_16k, "<i2").astype(float)
     x = sosfilt(butter(2, 250, "highpass", fs=16000, output="sos"), x)
-    x *= VOICE_LEVEL / max(np.sqrt(np.mean(x ** 2)), 1)
-    return (np.tanh(x / 30000) * 30000).astype("<i2").tobytes()
+    x *= VOICE_LEVEL / max(np.sqrt(np.mean(x ** 2)), 1.0)
+    return (np.tanh(x / 30000.0) * 30000.0).astype("<i2").tobytes()
 
 
-def transcribe(client, pcm):
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(16000)
-        w.writeframes(pcm)
-    return client.audio.transcriptions.create(
-        file=("q.wav", buf.getvalue()), model="whisper-large-v3-turbo", language="en").text.strip()
+def mp3_to_robot_audio(mp3_bytes):
+    """Decode Edge TTS MP3 bytes -> 16 kHz mono s16 PCM without system ffmpeg."""
+    if not mp3_bytes:
+        return b""
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+    chunks = []
+    with av.open(io.BytesIO(mp3_bytes), format="mp3") as container:
+        for frame in container.decode(audio=0):
+            for out in resampler.resample(frame):
+                chunks.append(out.to_ndarray().reshape(-1).astype("<i2").tobytes())
+        for out in resampler.resample(None):
+            chunks.append(out.to_ndarray().reshape(-1).astype("<i2").tobytes())
+    return to_robot_audio_16k(b"".join(chunks))
 
 
-async def reply(ws, pcm, client, model):
+async def speak_pcm(text):
+    """Synthesize text with Edge TTS and return 16 kHz mono PCM for the ESP32."""
+    mp3 = bytearray()
+    async for chunk in edge_tts.Communicate(text, TTS_VOICE).stream():
+        if chunk["type"] == "audio":
+            mp3.extend(chunk["data"])
+    return await asyncio.to_thread(mp3_to_robot_audio, bytes(mp3))
+
+
+def transcribe(pcm):
+    """Transcribe 16 kHz mono s16 PCM using Groq Whisper (if key set) or Google Speech."""
+    groq_key = os.environ.get("GROQ_API_KEY")
+    if groq_key:
+        try:
+            from openai import OpenAI
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(pcm)
+            gclient = OpenAI(api_key=groq_key, base_url="https://api.groq.com/openai/v1")
+            return gclient.audio.transcriptions.create(
+                file=("q.wav", buf.getvalue()),
+                model=GROQ_STT_MODEL,
+                language="en",
+            ).text.strip()
+        except Exception as e:
+            print("Groq STT error, falling back to Google STT:", e, flush=True)
+
+    recognizer = sr.Recognizer()
+    try:
+        return recognizer.recognize_google(sr.AudioData(pcm, 16000, 2), language="en-US").strip()
+    except sr.UnknownValueError:
+        return ""
+
+
+async def reply(ws, pcm, client, model, notify=None):
+    async def log_ui(msg):
+        if notify:
+            await notify({"log": msg})
+
     try:
         if len(pcm) < 16000:                       # under half a second
+            await log_ui("[Voice: clip too short — hold longer]")
             return
-        heard = await asyncio.to_thread(transcribe, client, pcm)
-        print("\nYou said:", heard)
+        heard = await asyncio.to_thread(transcribe, pcm)
+        print("\nYou said:", heard, flush=True)
         if not heard:
+            await log_ui("[Voice: could not hear any speech]")
             return
+        await log_ui(f"You (voice): {heard}")
         answer = await asyncio.to_thread(k.ask, client, model, heard) or ""
         tag = re.search(r"\[(\w+)\]", answer)
         text = re.sub(r"\[\w+\]", "", answer).strip()
-        print("Kelvin:", text)
+        print("Pulse:", text, flush=True)
+        await log_ui(f"Pulse (voice): {text}")
         await ws.send("emo " + (tag.group(1).lower() if tag else "neutral"))
         for part in split_text(text):
-            res = await asyncio.to_thread(
-                client.audio.speech.create, model="canopylabs/orpheus-v1-english",
-                voice=VOICE, input=part, response_format="wav")
-            audio = to_robot_audio(await asyncio.to_thread(res.read))
+            audio = await speak_pcm(part)
             for i in range(0, len(audio), 1024):
                 await ws.send(audio[i:i + 1024])
     except Exception as e:
-        print("Voice error:", e)
+        print("Voice error:", e, flush=True)
+        await log_ui(f"Voice error: {e}")
     finally:
         try:
             await ws.send("end")
@@ -81,7 +130,7 @@ async def reply(ws, pcm, client, model):
 
 async def serve(client, model):
     async def handler(ws):
-        print("\n[Kelvin connected over Wi-Fi]")
+        print("\n[Pulse connected over Wi-Fi]")
         pcm, recording, tasks = bytearray(), False, set()
         try:
             async for msg in ws:
@@ -99,32 +148,29 @@ async def serve(client, model):
                     k.handle_line(msg)
         except websockets.ConnectionClosed:
             pass
-        print("\n[Kelvin Wi-Fi disconnected]")
+        print("\n[Pulse Wi-Fi disconnected]")
 
     async with websockets.serve(handler, "0.0.0.0", 8765, ping_interval=None, max_size=None):
         await asyncio.Future()
 
 
 def main():
-    from groq import Groq
-    if not os.environ.get("GROQ_API_KEY"):
-        sys.exit("GROQ_API_KEY is not set in this window.")
-    client = Groq()
-    have = [m.id for m in client.models.list().data]
-    model = next((m for m in k.PREFERRED_MODELS if m in have), None)
-    if not model:
-        sys.exit("No preferred model available. Yours: " + ", ".join(have))
+    from openai import OpenAI
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        sys.exit("OPENROUTER_API_KEY is not set in this window.")
+    client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
+    model = k.MODEL
     port = sys.argv[1] if len(sys.argv) > 1 else None
     threading.Thread(target=k.usb_loop, args=(port,), daemon=True).start()
     threading.Thread(target=lambda: asyncio.run(serve(client, model)), daemon=True).start()
-    print(f"Kelvin voice ready ({model}). Speak into the device, or type here.")
+    print(f"Pulse voice ready ({model}). Speak into the device, or type here.")
     while True:
         q = input("\nYou: ").strip()
         if q.lower() in ("exit", "quit"):
             break
         if q:
             try:
-                print("Kelvin:", re.sub(r"\[\w+\]", "", k.ask(client, model, q) or "").strip())
+                print("Pulse:", re.sub(r"\[\w+\]", "", k.ask(client, model, q) or "").strip())
             except Exception as e:
                 print("AI error:", e)
 

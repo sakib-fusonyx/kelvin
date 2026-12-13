@@ -3,3 +3,6 @@ websockets>=14
 numpy
 scipy
 libsql
+edge-tts
+av
+SpeechRecognition
