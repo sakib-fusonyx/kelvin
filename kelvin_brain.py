@@ -21,24 +21,50 @@ You may also answer general questions from your own knowledge. You have no live 
 The logger's own firmware handles alarms; you only explain them. Keep answers short."""
 
 lock = threading.Lock()
-db = sqlite3.connect(DB_FILE, check_same_thread=False)
-db.executescript("""
-CREATE TABLE IF NOT EXISTS samples(ts REAL, ch INTEGER, avg REAL, lo REAL, hi REAL);
-CREATE INDEX IF NOT EXISTS i_samples ON samples(ts);
-CREATE TABLE IF NOT EXISTS events(ts REAL, text TEXT);
-CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, ts REAL, text TEXT);
-CREATE TABLE IF NOT EXISTS chat(ts REAL, role TEXT, content TEXT);
-""")
+TURSO_URL = os.environ.get("TURSO_DATABASE_URL")      # set in the cloud; empty = local file
+BUCKET_S = 10                                        # one saved row per channel every 10 s
+SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS samples(ts REAL, ch INTEGER, avg REAL, lo REAL, hi REAL)",
+    "CREATE INDEX IF NOT EXISTS i_samples ON samples(ts)",
+    "CREATE TABLE IF NOT EXISTS events(ts REAL, text TEXT)",
+    "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, ts REAL, text TEXT)",
+    "CREATE TABLE IF NOT EXISTS chat(ts REAL, role TEXT, content TEXT)",
+    "CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT)",
+]
+
+
+def connect():
+    if TURSO_URL:
+        import libsql
+        con = libsql.connect(database=TURSO_URL, auth_token=os.environ["TURSO_AUTH_TOKEN"])
+    else:
+        con = sqlite3.connect(DB_FILE, check_same_thread=False)
+    for statement in SCHEMA:
+        con.execute(statement)
+    con.commit()
+    return con
+
+
+db = connect()
 
 latest = {"ts": 0.0, "temps": [None] * 6, "alarm": None}
 bucket = {"sec": None, "vals": [[] for _ in range(6)]}
 
 
 def run(sql, args=()):
+    global db
     with lock:
-        rows = db.execute(sql, args).fetchall()
-        db.commit()
-        return rows
+        for attempt in (1, 2):
+            try:
+                cur = db.execute(sql, tuple(args))
+                if sql.lstrip().upper().startswith("SELECT"):
+                    return cur.fetchall()
+                db.commit()
+                return []
+            except Exception:
+                if attempt == 2 or not TURSO_URL:
+                    raise
+                db = connect()                      # cloud connection went stale
 
 
 def clock(ts):
@@ -65,8 +91,8 @@ def handle_line(line, now=None):
         return
     temps = [None if math.isnan(t) else t for t in temps]
     latest.update(ts=now, temps=temps)
-    sec = int(now)
-    if bucket["sec"] is not None and sec != bucket["sec"]:   # save one row per channel per second
+    sec = int(now) // BUCKET_S * BUCKET_S
+    if bucket["sec"] is not None and sec != bucket["sec"]:   # save one row per channel per bucket
         for i, v in enumerate(bucket["vals"]):
             if v:
                 run("INSERT INTO samples VALUES(?,?,?,?,?)",
@@ -97,7 +123,7 @@ def statistics(minutes=0):
             "WHERE ts>=? GROUP BY ch", (since,)):
         at = run("SELECT ts FROM samples WHERE ch=? AND ts>=? AND hi=? LIMIT 1", (ch, since, hi))
         out[f"T{ch}"] = {"min": round(lo, 2), "peak": round(hi, 2), "peak_at": clock(at[0][0]),
-                         "average": round(avg, 2), "seconds_of_data": n}
+                         "average": round(avg, 2), "seconds_of_data": n * BUCKET_S}
     return out or {"status": "no saved data in that period"}
 
 
