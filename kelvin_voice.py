@@ -9,7 +9,7 @@ import websockets
 from scipy.signal import butter, resample_poly, sosfilt
 import kelvin_brain as k
 
-VOICE = "hannah"          # autumn, diana, hannah, austin, daniel, troy
+VOICE = "troy"          # autumn, diana, hannah, austin, daniel, troy
 VOICE_LEVEL = 12000       # louder: 14000, crackly: 9000
 k.SYSTEM += """
 Your reply is spoken aloud: under 180 characters, plain sentences, no lists or symbols.
