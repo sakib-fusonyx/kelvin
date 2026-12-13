@@ -10,6 +10,7 @@ import json, math, os, re, sqlite3, sys, threading, time
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kelvin.db")
 MODEL = "nvidia/nemotron-3.5-lightning:free"
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GROQ_LLM_MODEL = os.environ.get("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
 TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
 SPEECH_MODEL = "edge-tts"
 FAST_CHANGE_C_PER_MIN = 10.0      # flag a channel changing faster than this
@@ -197,10 +198,16 @@ TOOLS = {
     "list_notes": (list_notes, "List saved notes", {}),
     "forget": (forget, "Delete a saved note by id", {"note_id": "integer"}),
 }
-SPECS = [{"type": "function", "function": {
-    "name": n, "description": d,
-    "parameters": {"type": "object", "properties": {k: {"type": v} for k, v in p.items()}}}}
-    for n, (_, d, p) in TOOLS.items()]
+
+
+def _spec(name, desc, props):
+    fn = {"name": name, "description": desc}
+    if props:
+        fn["parameters"] = {"type": "object", "properties": {k: {"type": v} for k, v in props.items()}}
+    return {"type": "function", "function": fn}
+
+
+SPECS = [_spec(n, d, p) for n, (_, d, p) in TOOLS.items()]
 
 
 def _ask_provider(ai_client, ai_model, base_msgs, use_openrouter_search):
@@ -251,6 +258,13 @@ def ask(client, model, question):
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         )
         providers.append(("Gemini", gclient, GEMINI_MODEL, False))
+    groq_key = os.environ.get("GROQ_API_KEY")
+    if groq_key:
+        qclient = OpenAI(
+            api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
+        )
+        providers.append(("Groq", qclient, GROQ_LLM_MODEL, False))
     if client is not None:
         providers.append(("OpenRouter", client, model, True))
 
@@ -265,7 +279,7 @@ def ask(client, model, question):
             print(f"{name} LLM error:", e, flush=True)
             last_err = e
 
-    raise last_err or RuntimeError("No LLM API key configured (set GEMINI_API_KEY or OPENROUTER_API_KEY)")
+    raise last_err or RuntimeError("No LLM API key configured (set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY)")
 
 
 # ---------------------------------------------------------------- USB link
@@ -303,8 +317,8 @@ def usb_loop(wanted):
 def main():
     from openai import OpenAI
     or_key = os.environ.get("OPENROUTER_API_KEY")
-    if not or_key and not os.environ.get("GEMINI_API_KEY"):
-        sys.exit("Set GEMINI_API_KEY or OPENROUTER_API_KEY in this window.")
+    if not or_key and not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GROQ_API_KEY"):
+        sys.exit("Set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in this window.")
     client = OpenAI(api_key=or_key, base_url="https://openrouter.ai/api/v1") if or_key else None
     model = MODEL
     threading.Thread(target=usb_loop, args=(sys.argv[1] if len(sys.argv) > 1 else None,),
