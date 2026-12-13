@@ -9,8 +9,8 @@ import json, math, os, re, sqlite3, sys, threading, time
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kelvin.db")
 MODEL = "nvidia/nemotron-3.5-lightning:free"
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-GROQ_LLM_MODEL = os.environ.get("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+GROQ_LLM_MODEL = os.environ.get("GROQ_LLM_MODEL", "llama-3.1-8b-instant")
 TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
 SPEECH_MODEL = "edge-tts"
 FAST_CHANGE_C_PER_MIN = 10.0      # flag a channel changing faster than this
@@ -51,6 +51,7 @@ db = connect()
 
 latest = {"ts": 0.0, "temps": [None] * 6, "alarm": None}
 bucket = {"sec": None, "vals": [[] for _ in range(6)]}
+_cached_models = {}
 
 
 def run(sql, args=()):
@@ -241,6 +242,57 @@ def _ask_provider(ai_client, ai_model, base_msgs, use_openrouter_search):
     return "I could not finish that. Please ask again."
 
 
+def _discover_chat_models(ai_client, name):
+    """Query models.list() if hardcoded models return 404."""
+    skip = ("tts", "whisper", "audio", "guard", "embed", "imagen", "veo", "live", "transcribe", "aqa", "vision")
+    found = []
+    try:
+        for m in ai_client.models.list():
+            mid = m.id.split("/", 1)[-1] if m.id.startswith("models/") else m.id
+            low = mid.lower()
+            if any(w in low for w in skip):
+                continue
+            if name == "Gemini" and "gemini" not in low:
+                continue
+            found.append(mid)
+    except Exception as e:
+        print(f"{name} model discovery failed:", e, flush=True)
+        return []
+    found.sort(key=lambda s: ("flash" not in s.lower(), "lite" in s.lower(), s))
+    return found
+
+
+def _ask_with_models(name, ai_client, preferred, base_msgs, use_or):
+    candidates = [_cached_models[name]] if name in _cached_models else []
+    for m in preferred:
+        if m not in candidates:
+            candidates.append(m)
+
+    discovered = False
+    idx = 0
+    last_err = None
+    while idx < len(candidates):
+        model_id = candidates[idx]
+        idx += 1
+        try:
+            ans = _ask_provider(ai_client, model_id, base_msgs, use_or)
+            _cached_models[name] = model_id
+            return ans
+        except Exception as e:
+            last_err = e
+            is_404 = getattr(e, "status_code", None) == 404 or "404" in str(e)
+            if is_404:
+                _cached_models.pop(name, None)
+                if not discovered:
+                    discovered = True
+                    for extra in _discover_chat_models(ai_client, name):
+                        if extra not in candidates:
+                            candidates.append(extra)
+                continue
+            raise
+    raise last_err
+
+
 def ask(client, model, question):
     from openai import OpenAI
 
@@ -257,21 +309,21 @@ def ask(client, model, question):
             api_key=gemini_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         )
-        providers.append(("Gemini", gclient, GEMINI_MODEL, False))
+        providers.append(("Gemini", gclient, [GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-flash"], False))
     groq_key = os.environ.get("GROQ_API_KEY")
     if groq_key:
         qclient = OpenAI(
             api_key=groq_key,
             base_url="https://api.groq.com/openai/v1",
         )
-        providers.append(("Groq", qclient, GROQ_LLM_MODEL, False))
+        providers.append(("Groq", qclient, [GROQ_LLM_MODEL, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile"], False))
     if client is not None:
-        providers.append(("OpenRouter", client, model, True))
+        providers.append(("OpenRouter", client, [model], True))
 
     last_err = None
-    for name, ai_client, ai_model, use_or in providers:
+    for name, ai_client, models, use_or in providers:
         try:
-            ans = _ask_provider(ai_client, ai_model, base_msgs, use_or)
+            ans = _ask_with_models(name, ai_client, models, base_msgs, use_or)
             run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "user", question))
             run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "assistant", ans))
             return ans
