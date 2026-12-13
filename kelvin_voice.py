@@ -15,6 +15,7 @@ import kelvin_brain as k
 VOICE_LEVEL = 12000       # louder: 14000, crackly: 9000
 TTS_VOICE = os.environ.get("TTS_VOICE", "en-US-AriaNeural")
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
+_groq_stt_cache = None
 
 k.SYSTEM += """
 Your reply is spoken aloud: under 180 characters, plain sentences, no lists or symbols.
@@ -72,7 +73,7 @@ async def speak_pcm(text, voice=None):
 
 
 async def send_speech(ws, text):
-    """Synthesize and stream speech in paced 2048-byte chunks to prevent buffer drops."""
+    """Synthesize and stream speech at full speed into the ESP32 prebuffer."""
     cleaned = clean_for_speech(text)
     if not cleaned:
         return
@@ -80,7 +81,17 @@ async def send_speech(ws, text):
         audio = await speak_pcm(part)
         for i in range(0, len(audio), 2048):
             await ws.send(audio[i:i + 2048])
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.002)
+
+
+def _get_groq_stt(groq_key):
+    global _groq_stt_cache
+    if _groq_stt_cache and _groq_stt_cache[0] == groq_key:
+        return _groq_stt_cache[1]
+    from openai import OpenAI
+    c = OpenAI(api_key=groq_key, base_url="https://api.groq.com/openai/v1")
+    _groq_stt_cache = (groq_key, c)
+    return c
 
 
 def transcribe(pcm):
@@ -88,14 +99,13 @@ def transcribe(pcm):
     groq_key = os.environ.get("GROQ_API_KEY")
     if groq_key:
         try:
-            from openai import OpenAI
             buf = io.BytesIO()
             with wave.open(buf, "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(16000)
                 w.writeframes(pcm)
-            gclient = OpenAI(api_key=groq_key, base_url="https://api.groq.com/openai/v1")
+            gclient = _get_groq_stt(groq_key)
             return gclient.audio.transcriptions.create(
                 file=("q.wav", buf.getvalue()),
                 model=GROQ_STT_MODEL,
@@ -172,8 +182,8 @@ async def serve(client, model):
 def main():
     from openai import OpenAI
     or_key = os.environ.get("OPENROUTER_API_KEY")
-    if not or_key and not os.environ.get("GEMINI_API_KEY"):
-        sys.exit("Set GEMINI_API_KEY or OPENROUTER_API_KEY in this window.")
+    if not or_key and not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GROQ_API_KEY"):
+        sys.exit("Set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in this window.")
     client = OpenAI(api_key=or_key, base_url="https://openrouter.ai/api/v1") if or_key else None
     model = k.MODEL
     port = sys.argv[1] if len(sys.argv) > 1 else None

@@ -52,6 +52,20 @@ db = connect()
 latest = {"ts": 0.0, "temps": [None] * 6, "alarm": None}
 bucket = {"sec": None, "vals": [[] for _ in range(6)]}
 _cached_models = {}
+_clients = {}
+
+
+def _get_client(key_name, base_url):
+    api_key = os.environ.get(key_name)
+    if not api_key:
+        return None
+    cached = _clients.get(key_name)
+    if cached and cached[0] == api_key:
+        return cached[1]
+    from openai import OpenAI
+    c = OpenAI(api_key=api_key, base_url=base_url)
+    _clients[key_name] = (api_key, c)
+    return c
 
 
 def run(sql, args=()):
@@ -211,11 +225,19 @@ def _spec(name, desc, props):
 SPECS = [_spec(n, d, p) for n, (_, d, p) in TOOLS.items()]
 
 
-def _ask_provider(ai_client, ai_model, base_msgs, use_openrouter_search):
+def _ask_provider(ai_client, ai_model, base_msgs, use_openrouter_search, extra=None):
     tools = SPECS + ([{"type": "openrouter:web_search"}] if use_openrouter_search else [])
     msgs = list(base_msgs)
+    kwargs = dict(extra or {})
     for _ in range(5):
-        m = ai_client.chat.completions.create(model=ai_model, messages=msgs, tools=tools).choices[0].message
+        try:
+            m = ai_client.chat.completions.create(model=ai_model, messages=msgs, tools=tools, **kwargs).choices[0].message
+        except Exception as e:
+            if kwargs and ("reasoning_effort" in str(e) or getattr(e, "status_code", None) == 400):
+                kwargs.clear()
+                m = ai_client.chat.completions.create(model=ai_model, messages=msgs, tools=tools).choices[0].message
+            else:
+                raise
         if not m.tool_calls:
             return m.content or ""
         msgs.append({
@@ -262,7 +284,7 @@ def _discover_chat_models(ai_client, name):
     return found
 
 
-def _ask_with_models(name, ai_client, preferred, base_msgs, use_or):
+def _ask_with_models(name, ai_client, preferred, base_msgs, use_or, extra=None):
     candidates = [_cached_models[name]] if name in _cached_models else []
     for m in preferred:
         if m not in candidates:
@@ -275,7 +297,7 @@ def _ask_with_models(name, ai_client, preferred, base_msgs, use_or):
         model_id = candidates[idx]
         idx += 1
         try:
-            ans = _ask_provider(ai_client, model_id, base_msgs, use_or)
+            ans = _ask_provider(ai_client, model_id, base_msgs, use_or, extra=extra)
             _cached_models[name] = model_id
             return ans
         except Exception as e:
@@ -285,17 +307,24 @@ def _ask_with_models(name, ai_client, preferred, base_msgs, use_or):
                 _cached_models.pop(name, None)
                 if not discovered:
                     discovered = True
-                    for extra in _discover_chat_models(ai_client, name):
-                        if extra not in candidates:
-                            candidates.append(extra)
+                    for extra_m in _discover_chat_models(ai_client, name):
+                        if extra_m not in candidates:
+                            candidates.append(extra_m)
                 continue
             raise
     raise last_err
 
 
-def ask(client, model, question):
-    from openai import OpenAI
+def _save_chat(question, ans):
+    try:
+        now = time.time()
+        run("INSERT INTO chat VALUES(?,?,?)", (now, "user", question))
+        run("INSERT INTO chat VALUES(?,?,?)", (now + 0.001, "assistant", ans))
+    except Exception as e:
+        print("Chat save error:", e, flush=True)
 
+
+def ask(client, model, question):
     notes = "; ".join(n["text"] for n in list_notes()) or "none"
     history = run("SELECT role, content FROM chat ORDER BY ts DESC, rowid DESC LIMIT 10")[::-1]
     base_msgs = [{"role": "system", "content": f"{SYSTEM}\nNow: {clock(time.time())}\nSaved notes: {notes}"}]
@@ -303,29 +332,20 @@ def ask(client, model, question):
     base_msgs.append({"role": "user", "content": question})
 
     providers = []
-    gemini_key = os.environ.get("GEMINI_API_KEY")
-    if gemini_key:
-        gclient = OpenAI(
-            api_key=gemini_key,
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        )
-        providers.append(("Gemini", gclient, [GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-flash"], False))
-    groq_key = os.environ.get("GROQ_API_KEY")
-    if groq_key:
-        qclient = OpenAI(
-            api_key=groq_key,
-            base_url="https://api.groq.com/openai/v1",
-        )
-        providers.append(("Groq", qclient, [GROQ_LLM_MODEL, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile"], False))
+    gclient = _get_client("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    if gclient:
+        providers.append(("Gemini", gclient, [GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-flash"], False, {"reasoning_effort": "minimal"}))
+    qclient = _get_client("GROQ_API_KEY", "https://api.groq.com/openai/v1")
+    if qclient:
+        providers.append(("Groq", qclient, [GROQ_LLM_MODEL, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile"], False, None))
     if client is not None:
-        providers.append(("OpenRouter", client, [model], True))
+        providers.append(("OpenRouter", client, [model], True, None))
 
     last_err = None
-    for name, ai_client, models, use_or in providers:
+    for name, ai_client, models, use_or, extra in providers:
         try:
-            ans = _ask_with_models(name, ai_client, models, base_msgs, use_or)
-            run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "user", question))
-            run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "assistant", ans))
+            ans = _ask_with_models(name, ai_client, models, base_msgs, use_or, extra=extra)
+            threading.Thread(target=_save_chat, args=(question, ans), daemon=True).start()
             return ans
         except Exception as e:
             print(f"{name} LLM error:", e, flush=True)
