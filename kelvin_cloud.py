@@ -1,7 +1,8 @@
 """
-PULSE in the cloud: device voice + data, and a control page with a volume slider.
-Environment variables: OPENROUTER_API_KEY, KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN
-Optional: GROQ_API_KEY (for faster Whisper STT; falls back to free Google STT if unset)
+PULSE in the cloud: device voice + data, and a control page with voice & volume controls.
+Environment variables: KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN,
+  plus GEMINI_API_KEY and/or OPENROUTER_API_KEY
+Optional: GROQ_API_KEY (Whisper STT), TTS_VOICE (default voice)
 """
 import asyncio, json, os, re, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -10,13 +11,31 @@ import websockets
 import kelvin_brain as k
 import kelvin_voice as v
 
+VOICES = [
+    ("en-US-AriaNeural", "Aria (US Female)"),
+    ("en-US-AvaNeural", "Ava (US Female)"),
+    ("en-US-EmmaNeural", "Emma (US Female)"),
+    ("en-US-JennyNeural", "Jenny (US Female)"),
+    ("en-US-AnaNeural", "Ana (US Playful)"),
+    ("en-US-AndrewNeural", "Andrew (US Male)"),
+    ("en-US-BrianNeural", "Brian (US Male)"),
+    ("en-US-GuyNeural", "Guy (US Male)"),
+    ("en-IN-NeerjaNeural", "Neerja (India Female)"),
+    ("en-IN-PrabhatNeural", "Prabhat (India Male)"),
+    ("en-GB-SoniaNeural", "Sonia (UK Female)"),
+    ("en-GB-RyanNeural", "Ryan (UK Male)"),
+]
+
 PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pulse</title>
 <style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:520px;margin:auto;padding:16px}
-input,button{font:inherit;padding:8px}input[type=range],#q{width:100%;box-sizing:border-box}pre{white-space:pre-wrap}</style>
+input,button,select{font:inherit;padding:8px}input[type=range],#q,#voice{width:100%;box-sizing:border-box}pre{white-space:pre-wrap}</style>
 <h2>Pulse</h2>
 <p><input id="key" type="password" placeholder="Access key"> <button id="go">Connect</button> <span id="st"></span></p>
 <p><button id="bk">Download backup</button></p>
+<p>AI voice:<br><select id="voice">""" + "".join(
+    f'<option value="{vid}">{label}</option>' for vid, label in VOICES
+) + """</select></p>
 <p>AI voice volume: <b id="vn">-</b>%<br><input id="vol" type="range" min="0" max="100"></p>
 <pre id="temps"></pre><pre id="log"></pre>
 <input id="q" placeholder="Ask Pulse and press Enter">
@@ -29,11 +48,13 @@ function connect(){ws&&ws.close();localStorage.setItem("kkey",$("key").value);
  ws.onmessage=e=>{const m=JSON.parse(e.data);
   if(m.backup){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(m.backup)],{type:"application/json"}));a.download="pulse-backup-"+new Date().toISOString().slice(0,10)+".json";a.click()}
   if("volume" in m){$("vol").value=m.volume;$("vn").textContent=m.volume}
+  if(m.voice)$("voice").value=m.voice;
   if(m.temps)$("temps").textContent=m.temps.map((t,i)=>"T"+(i+1)+": "+(t==null?"--":t.toFixed(1)+" C")).join("\\n")+"\\nData age: "+(m.age==null?"none yet":m.age+" s");
   if(m.answer)$("log").textContent+="Pulse: "+m.answer+"\\n";
   if(m.log)$("log").textContent+=m.log+"\\n"}}
 $("go").onclick=connect;
 $("bk").onclick=()=>ws&&ws.send(JSON.stringify({backup:true}));
+$("voice").onchange=()=>ws&&ws.send(JSON.stringify({voice:$("voice").value}));
 $("vol").oninput=()=>$("vn").textContent=$("vol").value;
 $("vol").onchange=()=>ws&&ws.send(JSON.stringify({volume:+$("vol").value}));
 $("q").onkeydown=e=>{if(e.key=="Enter"&&ws&&$("q").value){ws.send(JSON.stringify({ask:$("q").value}));$("log").textContent+="You: "+$("q").value+"\\n";$("q").value=""}};
@@ -49,6 +70,13 @@ def set_volume(percent):
     return percent
 
 
+def set_voice(voice_id):
+    allowed = {vid for vid, _ in VOICES}
+    chosen = voice_id if voice_id in allowed else "en-US-AriaNeural"
+    v.TTS_VOICE = chosen
+    return chosen
+
+
 def backup():
     columns = {"samples": "ts,ch,avg,lo,hi", "events": "ts,text", "notes": "id,ts,text", "chat": "ts,role,content"}
     return {t: {"columns": c.split(","), "rows": [list(r) for r in k.run(f"SELECT {c} FROM {t}")]}
@@ -58,6 +86,12 @@ def backup():
 def saved_volume():
     rows = k.run("SELECT value FROM settings WHERE name='volume'")
     return set_volume(rows[0][0] if rows else 65)
+
+
+def saved_voice():
+    rows = k.run("SELECT value FROM settings WHERE name='voice'")
+    default_voice = os.environ.get("TTS_VOICE", "en-US-AriaNeural")
+    return set_voice(rows[0][0] if rows else default_voice)
 
 
 def find_alerts(msg, hot):
@@ -83,12 +117,17 @@ def find_alerts(msg, hot):
 
 async def main():
     from openai import OpenAI
-    missing = [n for n in ("OPENROUTER_API_KEY", "KELVIN_KEY") if not os.environ.get(n)]
-    if missing:
-        sys.exit("Missing settings: " + ", ".join(missing))
-    client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
+    if not os.environ.get("KELVIN_KEY"):
+        sys.exit("Missing setting: KELVIN_KEY")
+    or_key = os.environ.get("OPENROUTER_API_KEY")
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if not or_key and not gemini_key:
+        sys.exit("Missing setting: set GEMINI_API_KEY or OPENROUTER_API_KEY")
+
+    client = OpenAI(api_key=or_key, base_url="https://openrouter.ai/api/v1") if or_key else None
     model = k.MODEL
-    state = {"volume": saved_volume()}
+    active_brain = k.GEMINI_MODEL if gemini_key else model
+    state = {"volume": saved_volume(), "voice": saved_voice()}
     ui_clients = set()
 
     async def notify_ui(payload):
@@ -166,7 +205,7 @@ async def main():
                 await asyncio.sleep(2)
 
         ui_clients.add(ws)
-        await ws.send(json.dumps({"volume": state["volume"]}))
+        await ws.send(json.dumps({"volume": state["volume"], "voice": state["voice"]}))
         ticker = asyncio.create_task(status())
         try:
             async for msg in ws:
@@ -177,6 +216,11 @@ async def main():
                     state["volume"] = set_volume(data["volume"])
                     await asyncio.to_thread(
                         k.run, "INSERT OR REPLACE INTO settings VALUES('volume',?)", (str(state["volume"]),))
+                if "voice" in data:
+                    state["voice"] = set_voice(data["voice"])
+                    await asyncio.to_thread(
+                        k.run, "INSERT OR REPLACE INTO settings VALUES('voice',?)", (state["voice"],))
+                    await notify_ui({"voice": state["voice"], "log": f"[Voice changed to {state['voice']}]"})
                 if data.get("ask"):
                     try:
                         answer = await asyncio.to_thread(k.ask, client, model, data["ask"])
@@ -208,7 +252,7 @@ async def main():
     port = int(os.environ.get("PORT", 8765))
     async with websockets.serve(handler, "0.0.0.0", port, process_request=web,
                                 ping_interval=None, max_size=2**20):
-        print(f"Pulse cloud running on port {port} ({model})", flush=True)
+        print(f"Pulse cloud running on port {port} ({active_brain})", flush=True)
         await asyncio.Future()
 
 

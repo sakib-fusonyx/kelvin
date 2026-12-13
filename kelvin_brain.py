@@ -1,26 +1,23 @@
 """
-PULSE brain - AI assistant for the 6-channel thermocouple logger (runs on the laptop).
+PULSE brain - AI assistant for the 6-channel thermocouple logger.
 
   pip install -r requirements.txt
-  set OPENROUTER_API_KEY=your_key    (Command Prompt)
+  set GEMINI_API_KEY=your_key        (or OPENROUTER_API_KEY)
   python kelvin_brain.py             (or: python kelvin_brain.py COM9)
-
-Close the Arduino Serial Monitor first: only one program can use the COM port.
-Data, notes and chat history are kept in kelvin.db next to this file.
 """
 import json, math, os, re, sqlite3, sys, threading, time
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kelvin.db")
 MODEL = "nvidia/nemotron-3.5-lightning:free"
-TRANSCRIPTION_MODEL = "fish-audio/transcribe-2-pro:free"
-SPEECH_MODEL = "fish-audio/s3-pro:free"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
+SPEECH_MODEL = "edge-tts"
 FAST_CHANGE_C_PER_MIN = 10.0      # flag a channel changing faster than this
 
 SYSTEM = """You are Pulse, the assistant of a 6-channel thermocouple logger (T1..T6, deg C).
 For anything about readings, peaks, trends, faults or abnormalities, call a tool first.
 Never guess a temperature. If data is old or missing, say the logger may be offline.
 You may also answer general questions from your own knowledge.
-For news, weather or anything current, call web_search. If weather has no city, ask which city.
 Change the alarm limit or mute the buzzer only when the user clearly asks, then say the new value.
 The logger's own firmware handles alarms; you only explain them. Keep answers short."""
 
@@ -206,31 +203,69 @@ SPECS = [{"type": "function", "function": {
     for n, (_, d, p) in TOOLS.items()]
 
 
-def ask(client, model, question):
-    notes = "; ".join(n["text"] for n in list_notes()) or "none"
-    history = run("SELECT role, content FROM chat ORDER BY ts DESC, rowid DESC LIMIT 10")[::-1]
-    msgs = [{"role": "system", "content": f"{SYSTEM}\nNow: {clock(time.time())}\nSaved notes: {notes}"}]
-    msgs += [{"role": r, "content": c} for r, c in history]
-    msgs.append({"role": "user", "content": question})
+def _ask_provider(ai_client, ai_model, base_msgs, use_openrouter_search):
+    tools = SPECS + ([{"type": "openrouter:web_search"}] if use_openrouter_search else [])
+    msgs = list(base_msgs)
     for _ in range(5):
-        tools = SPECS + [{"type": "openrouter:web_search"}]
-        m = client.chat.completions.create(model=model, messages=msgs, tools=tools).choices[0].message
+        m = ai_client.chat.completions.create(model=ai_model, messages=msgs, tools=tools).choices[0].message
         if not m.tool_calls:
-            run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "user", question))
-            run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "assistant", m.content or ""))
-            return m.content
-        msgs.append({"role": "assistant", "content": m.content or "", "tool_calls": [
-            {"id": c.id, "type": "function",
-             "function": {"name": c.function.name, "arguments": c.function.arguments}}
-            for c in m.tool_calls]})
+            return m.content or ""
+        msgs.append({
+            "role": "assistant",
+            "content": m.content or "",
+            "tool_calls": [
+                {"id": c.id, "type": "function",
+                 "function": {"name": c.function.name, "arguments": c.function.arguments}}
+                for c in m.tool_calls
+            ],
+        })
         for c in m.tool_calls:
             try:
                 args = json.loads(c.function.arguments or "{}") or {}
                 result = TOOLS[c.function.name][0](**args)
             except Exception as e:
                 result = {"error": str(e)}
-            msgs.append({"role": "tool", "tool_call_id": c.id, "content": json.dumps(result)})
+            msgs.append({
+                "role": "tool",
+                "tool_call_id": c.id,
+                "name": c.function.name,
+                "content": json.dumps(result),
+            })
     return "I could not finish that. Please ask again."
+
+
+def ask(client, model, question):
+    from openai import OpenAI
+
+    notes = "; ".join(n["text"] for n in list_notes()) or "none"
+    history = run("SELECT role, content FROM chat ORDER BY ts DESC, rowid DESC LIMIT 10")[::-1]
+    base_msgs = [{"role": "system", "content": f"{SYSTEM}\nNow: {clock(time.time())}\nSaved notes: {notes}"}]
+    base_msgs += [{"role": r, "content": c} for r, c in history]
+    base_msgs.append({"role": "user", "content": question})
+
+    providers = []
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if gemini_key:
+        gclient = OpenAI(
+            api_key=gemini_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        )
+        providers.append(("Gemini", gclient, GEMINI_MODEL, False))
+    if client is not None:
+        providers.append(("OpenRouter", client, model, True))
+
+    last_err = None
+    for name, ai_client, ai_model, use_or in providers:
+        try:
+            ans = _ask_provider(ai_client, ai_model, base_msgs, use_or)
+            run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "user", question))
+            run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "assistant", ans))
+            return ans
+        except Exception as e:
+            print(f"{name} LLM error:", e, flush=True)
+            last_err = e
+
+    raise last_err or RuntimeError("No LLM API key configured (set GEMINI_API_KEY or OPENROUTER_API_KEY)")
 
 
 # ---------------------------------------------------------------- USB link
@@ -267,13 +302,15 @@ def usb_loop(wanted):
 
 def main():
     from openai import OpenAI
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        sys.exit("OPENROUTER_API_KEY is not set in this window.")
-    client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
+    or_key = os.environ.get("OPENROUTER_API_KEY")
+    if not or_key and not os.environ.get("GEMINI_API_KEY"):
+        sys.exit("Set GEMINI_API_KEY or OPENROUTER_API_KEY in this window.")
+    client = OpenAI(api_key=or_key, base_url="https://openrouter.ai/api/v1") if or_key else None
     model = MODEL
     threading.Thread(target=usb_loop, args=(sys.argv[1] if len(sys.argv) > 1 else None,),
                      daemon=True).start()
-    print(f"Pulse is ready ({model}). Ask a question, or type exit.")
+    active = GEMINI_MODEL if os.environ.get("GEMINI_API_KEY") else model
+    print(f"Pulse is ready ({active}). Ask a question, or type exit.")
     while True:
         q = input("\nYou: ").strip()
         if q.lower() in ("exit", "quit"):

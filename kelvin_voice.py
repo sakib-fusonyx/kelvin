@@ -56,10 +56,11 @@ def mp3_to_robot_audio(mp3_bytes):
     return to_robot_audio_16k(b"".join(chunks))
 
 
-async def speak_pcm(text):
+async def speak_pcm(text, voice=None):
     """Synthesize text with Edge TTS and return 16 kHz mono PCM for the ESP32."""
+    chosen = voice or TTS_VOICE
     mp3 = bytearray()
-    async for chunk in edge_tts.Communicate(text, TTS_VOICE).stream():
+    async for chunk in edge_tts.Communicate(text, chosen).stream():
         if chunk["type"] == "audio":
             mp3.extend(chunk["data"])
     return await asyncio.to_thread(mp3_to_robot_audio, bytes(mp3))
@@ -156,14 +157,16 @@ async def serve(client, model):
 
 def main():
     from openai import OpenAI
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        sys.exit("OPENROUTER_API_KEY is not set in this window.")
-    client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
+    or_key = os.environ.get("OPENROUTER_API_KEY")
+    if not or_key and not os.environ.get("GEMINI_API_KEY"):
+        sys.exit("Set GEMINI_API_KEY or OPENROUTER_API_KEY in this window.")
+    client = OpenAI(api_key=or_key, base_url="https://openrouter.ai/api/v1") if or_key else None
     model = k.MODEL
     port = sys.argv[1] if len(sys.argv) > 1 else None
     threading.Thread(target=k.usb_loop, args=(port,), daemon=True).start()
     threading.Thread(target=lambda: asyncio.run(serve(client, model)), daemon=True).start()
-    print(f"Pulse voice ready ({model}). Speak into the device, or type here.")
+    active = k.GEMINI_MODEL if os.environ.get("GEMINI_API_KEY") else model
+    print(f"Pulse voice ready ({active}). Speak into the device, or type here.")
     while True:
         q = input("\nYou: ").strip()
         if q.lower() in ("exit", "quit"):
