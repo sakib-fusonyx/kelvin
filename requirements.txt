@@ -1,4 +1,4 @@
-groq
+openai
 websockets>=14
 numpy
 scipy

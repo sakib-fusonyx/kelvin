@@ -1,8 +1,8 @@
 """
-KELVIN brain - AI assistant for the 6-channel thermocouple logger (runs on the laptop).
+PULSE brain - AI assistant for the 6-channel thermocouple logger (runs on the laptop).
 
-  pip install groq pyserial
-  set GROQ_API_KEY=your_key          (Command Prompt)
+  pip install -r requirements.txt
+  set OPENROUTER_API_KEY=your_key    (Command Prompt)
   python kelvin_brain.py             (or: python kelvin_brain.py COM9)
 
 Close the Arduino Serial Monitor first: only one program can use the COM port.
@@ -11,10 +11,12 @@ Data, notes and chat history are kept in kelvin.db next to this file.
 import json, math, os, re, sqlite3, sys, threading, time
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kelvin.db")
-PREFERRED_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+MODEL = "nvidia/nemotron-3.5-lightning:free"
+TRANSCRIPTION_MODEL = "fish-audio/transcribe-2-pro:free"
+SPEECH_MODEL = "fish-audio/s3-pro:free"
 FAST_CHANGE_C_PER_MIN = 10.0      # flag a channel changing faster than this
 
-SYSTEM = """You are Kelvin, the assistant of a 6-channel thermocouple logger (T1..T6, deg C).
+SYSTEM = """You are Pulse, the assistant of a 6-channel thermocouple logger (T1..T6, deg C).
 For anything about readings, peaks, trends, faults or abnormalities, call a tool first.
 Never guess a temperature. If data is old or missing, say the logger may be offline.
 You may also answer general questions from your own knowledge.
@@ -165,15 +167,7 @@ def forget(note_id):
     return "deleted"
 
 
-client_ref = None          # set by ask()
 send_command = None        # set by the cloud server while the logger is connected
-
-
-def web_search(query):
-    r = client_ref.chat.completions.create(
-        model="openai/gpt-oss-120b", tools=[{"type": "browser_search"}], reasoning_effort="low",
-        messages=[{"role": "user", "content": f"Today is {clock(time.time())}. Answer briefly: {query}"}])
-    return re.sub(r"【[^】]*】", "", r.choices[0].message.content or "no result")
 
 
 def to_logger(command):
@@ -195,7 +189,6 @@ def set_buzzer(muted):
 
 
 TOOLS = {
-    "web_search": (web_search, "Search the internet for current information", {"query": "string"}),
     "set_alarm": (set_alarm, "Change the logger's alarm temperature in deg C", {"celsius": "number"}),
     "set_buzzer": (set_buzzer, "Mute or unmute the logger's buzzer", {"muted": "boolean"}),
     "current_readings": (current_readings, "Live temperatures of all six channels", {}),
@@ -214,15 +207,14 @@ SPECS = [{"type": "function", "function": {
 
 
 def ask(client, model, question):
-    global client_ref
-    client_ref = client
     notes = "; ".join(n["text"] for n in list_notes()) or "none"
     history = run("SELECT role, content FROM chat ORDER BY ts DESC, rowid DESC LIMIT 10")[::-1]
     msgs = [{"role": "system", "content": f"{SYSTEM}\nNow: {clock(time.time())}\nSaved notes: {notes}"}]
     msgs += [{"role": r, "content": c} for r, c in history]
     msgs.append({"role": "user", "content": question})
     for _ in range(5):
-        m = client.chat.completions.create(model=model, messages=msgs, tools=SPECS).choices[0].message
+        tools = SPECS + [{"type": "openrouter:web_search"}]
+        m = client.chat.completions.create(model=model, messages=msgs, tools=tools).choices[0].message
         if not m.tool_calls:
             run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "user", question))
             run("INSERT INTO chat VALUES(?,?,?)", (time.time(), "assistant", m.content or ""))
@@ -263,7 +255,7 @@ def usb_loop(wanted):
                     last_ping = 0
                     while True:
                         if time.time() - last_ping >= 1:
-                            s.write(b"P")              # tells Kelvin the cable is in use
+                            s.write(b"P")              # tells Pulse the cable is in use
                             last_ping = time.time()
                         line = s.readline().decode("ascii", "ignore")
                         if line:
@@ -274,24 +266,21 @@ def usb_loop(wanted):
 
 
 def main():
-    from groq import Groq
-    if not os.environ.get("GROQ_API_KEY"):
-        sys.exit("GROQ_API_KEY is not set in this window.")
-    client = Groq()
-    have = [m.id for m in client.models.list().data]
-    model = next((m for m in PREFERRED_MODELS if m in have), None)
-    if not model:
-        sys.exit("None of the preferred models is available. Your models: " + ", ".join(have))
+    from openai import OpenAI
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        sys.exit("OPENROUTER_API_KEY is not set in this window.")
+    client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
+    model = MODEL
     threading.Thread(target=usb_loop, args=(sys.argv[1] if len(sys.argv) > 1 else None,),
                      daemon=True).start()
-    print(f"Kelvin is ready ({model}). Ask a question, or type exit.")
+    print(f"Pulse is ready ({model}). Ask a question, or type exit.")
     while True:
         q = input("\nYou: ").strip()
         if q.lower() in ("exit", "quit"):
             break
         if q:
             try:
-                print("Kelvin:", ask(client, model, q))
+                print("Pulse:", ask(client, model, q))
             except Exception as e:
                 print("AI error:", e)
 

@@ -1,6 +1,6 @@
 """
-KELVIN in the cloud: device voice + data, and a control page with a volume slider.
-Environment variables: GROQ_API_KEY, KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN
+PULSE in the cloud: device voice + data, and a control page with a volume slider.
+Environment variables: OPENROUTER_API_KEY, KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN
 """
 import asyncio, json, os, re, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -10,15 +10,15 @@ import kelvin_brain as k
 import kelvin_voice as v
 
 PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kelvin</title>
+<title>Pulse</title>
 <style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:520px;margin:auto;padding:16px}
 input,button{font:inherit;padding:8px}input[type=range],#q{width:100%;box-sizing:border-box}pre{white-space:pre-wrap}</style>
-<h2>Kelvin</h2>
+<h2>Pulse</h2>
 <p><input id="key" type="password" placeholder="Access key"> <button id="go">Connect</button> <span id="st"></span></p>
 <p><button id="bk">Download backup</button></p>
 <p>AI voice volume: <b id="vn">-</b>%<br><input id="vol" type="range" min="0" max="100"></p>
 <pre id="temps"></pre><pre id="log"></pre>
-<input id="q" placeholder="Ask Kelvin and press Enter">
+<input id="q" placeholder="Ask Pulse and press Enter">
 <script>
 const $=id=>document.getElementById(id);let ws;
 $("key").value=localStorage.getItem("kkey")||"";
@@ -26,10 +26,10 @@ function connect(){ws&&ws.close();localStorage.setItem("kkey",$("key").value);
  ws=new WebSocket((location.protocol=="https:"?"wss://":"ws://")+location.host+"/ui?key="+encodeURIComponent($("key").value));
  ws.onopen=()=>$("st").textContent="connected";ws.onclose=()=>$("st").textContent="not connected";
  ws.onmessage=e=>{const m=JSON.parse(e.data);
-  if(m.backup){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(m.backup)],{type:"application/json"}));a.download="kelvin-backup-"+new Date().toISOString().slice(0,10)+".json";a.click()}
+  if(m.backup){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(m.backup)],{type:"application/json"}));a.download="pulse-backup-"+new Date().toISOString().slice(0,10)+".json";a.click()}
   if("volume" in m){$("vol").value=m.volume;$("vn").textContent=m.volume}
   if(m.temps)$("temps").textContent=m.temps.map((t,i)=>"T"+(i+1)+": "+(t==null?"--":t.toFixed(1)+" C")).join("\\n")+"\\nData age: "+(m.age==null?"none yet":m.age+" s");
-  if(m.answer)$("log").textContent+="Kelvin: "+m.answer+"\\n"}}
+  if(m.answer)$("log").textContent+="Pulse: "+m.answer+"\\n"}}
 $("go").onclick=connect;
 $("bk").onclick=()=>ws&&ws.send(JSON.stringify({backup:true}));
 $("vol").oninput=()=>$("vn").textContent=$("vol").value;
@@ -78,15 +78,12 @@ def find_alerts(msg, hot):
 
 
 async def main():
-    from groq import Groq
-    missing = [n for n in ("GROQ_API_KEY", "KELVIN_KEY") if not os.environ.get(n)]
+    from openai import OpenAI
+    missing = [n for n in ("OPENROUTER_API_KEY", "KELVIN_KEY") if not os.environ.get(n)]
     if missing:
         sys.exit("Missing settings: " + ", ".join(missing))
-    client = Groq()
-    have = [m.id for m in client.models.list().data]
-    model = next((m for m in k.PREFERRED_MODELS if m in have), None)
-    if not model:
-        sys.exit("No preferred model available. Yours: " + ", ".join(have))
+    client = OpenAI(api_key=os.environ["OPENROUTER_API_KEY"], base_url="https://openrouter.ai/api/v1")
+    model = k.MODEL
     state = {"volume": saved_volume()}
 
     async def device(ws):
@@ -114,8 +111,8 @@ async def main():
                     await ws.send("emo surprised")
                     for part in v.split_text(text):
                         res = await asyncio.to_thread(
-                            client.audio.speech.create, model="canopylabs/orpheus-v1-english",
-                            voice=v.VOICE, input=part, response_format="wav")
+                            client.audio.speech.create, model=k.SPEECH_MODEL,
+                            input=part, response_format="pcm")
                         sound = v.to_robot_audio(await asyncio.to_thread(res.read))
                         for i in range(0, len(sound), 1024):
                             await ws.send(sound[i:i + 1024])
@@ -195,7 +192,7 @@ async def main():
     port = int(os.environ.get("PORT", 8765))
     async with websockets.serve(handler, "0.0.0.0", port, process_request=web,
                                 ping_interval=None, max_size=2**20):
-        print(f"Kelvin cloud running on port {port} ({model})", flush=True)
+        print(f"Pulse cloud running on port {port} ({model})", flush=True)
         await asyncio.Future()
 
 
