@@ -17,7 +17,9 @@ FAST_CHANGE_C_PER_MIN = 10.0      # flag a channel changing faster than this
 SYSTEM = """You are Kelvin, the assistant of a 6-channel thermocouple logger (T1..T6, deg C).
 For anything about readings, peaks, trends, faults or abnormalities, call a tool first.
 Never guess a temperature. If data is old or missing, say the logger may be offline.
-You may also answer general questions from your own knowledge. You have no live web search.
+You may also answer general questions from your own knowledge.
+For news, weather or anything current, call web_search. If weather has no city, ask which city.
+Change the alarm limit or mute the buzzer only when the user clearly asks, then say the new value.
 The logger's own firmware handles alarms; you only explain them. Keep answers short."""
 
 lock = threading.Lock()
@@ -163,7 +165,39 @@ def forget(note_id):
     return "deleted"
 
 
+client_ref = None          # set by ask()
+send_command = None        # set by the cloud server while the logger is connected
+
+
+def web_search(query):
+    r = client_ref.chat.completions.create(
+        model="openai/gpt-oss-120b", tools=[{"type": "browser_search"}], reasoning_effort="low",
+        messages=[{"role": "user", "content": f"Today is {clock(time.time())}. Answer briefly: {query}"}])
+    return re.sub(r"【[^】]*】", "", r.choices[0].message.content or "no result")
+
+
+def to_logger(command):
+    if not send_command:
+        return "failed: the logger is not connected"
+    send_command(command)
+    return "sent to the logger"
+
+
+def set_alarm(celsius):
+    value = float(celsius)
+    if not 0 <= value <= 1800:
+        return "failed: the limit must be between 0 and 1800"
+    return to_logger(f"set_alarm {value}")
+
+
+def set_buzzer(muted):
+    return to_logger(f"set_buzzer {1 if muted in (True, 'true', 1) else 0}")
+
+
 TOOLS = {
+    "web_search": (web_search, "Search the internet for current information", {"query": "string"}),
+    "set_alarm": (set_alarm, "Change the logger's alarm temperature in deg C", {"celsius": "number"}),
+    "set_buzzer": (set_buzzer, "Mute or unmute the logger's buzzer", {"muted": "boolean"}),
     "current_readings": (current_readings, "Live temperatures of all six channels", {}),
     "statistics": (statistics, "Min, peak and average per channel over the last N minutes (0 = all)",
                    {"minutes": "number"}),
@@ -180,6 +214,8 @@ SPECS = [{"type": "function", "function": {
 
 
 def ask(client, model, question):
+    global client_ref
+    client_ref = client
     notes = "; ".join(n["text"] for n in list_notes()) or "none"
     history = run("SELECT role, content FROM chat ORDER BY ts DESC, rowid DESC LIMIT 10")[::-1]
     msgs = [{"role": "system", "content": f"{SYSTEM}\nNow: {clock(time.time())}\nSaved notes: {notes}"}]

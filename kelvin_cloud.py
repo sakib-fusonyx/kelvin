@@ -58,6 +58,25 @@ def saved_volume():
     return set_volume(rows[0][0] if rows else 65)
 
 
+def find_alerts(msg, hot):
+    """Spoken warnings for one line from the logger."""
+    event = re.match(r"# T(\d) (no probe|FAULT|BOARD ERROR)", msg)
+    if event:
+        what = {"no probe": "is unplugged", "FAULT": "has a fault", "BOARD ERROR": "has a board error"}
+        return f"Warning. Channel T{event[1]} {what[event[2]]}."
+    parts, limit, new = msg.split(","), k.latest["alarm"], []
+    if len(parts) != 6 or limit is None:
+        return None
+    for i, p in enumerate(parts):
+        t = float(p)                                 # "nan" compares False both ways
+        if t > limit and i not in hot:
+            hot.add(i)
+            new.append(f"T{i + 1} is at {t:.0f} degrees")
+        elif t < limit - 2 or p == "nan":
+            hot.discard(i)
+    return f"Warning. {', '.join(new)}, above the limit of {limit:.0f}." if new else None
+
+
 async def main():
     from groq import Groq
     missing = [n for n in ("GROQ_API_KEY", "KELVIN_KEY") if not os.environ.get(n)]
@@ -71,21 +90,62 @@ async def main():
     state = {"volume": saved_volume()}
 
     async def device(ws):
-        pcm, recording, tasks = bytearray(), False, set()
-        async for msg in ws:
-            if isinstance(msg, bytes):
-                if recording and len(pcm) < 300000:
-                    pcm.extend(msg)
-            elif msg == "start":
-                pcm, recording = bytearray(), True
-            elif msg == "end":
-                recording = False
-                task = asyncio.create_task(v.reply(ws, bytes(pcm), client, model))
-                tasks.add(task)
-                task.add_done_callback(tasks.discard)
-            else:
-                writer.submit(k.handle_line, msg).add_done_callback(
-                    lambda f: f.exception() and print("Save error:", f.exception()))
+        pcm, recording, tasks, hot = bytearray(), False, set(), set()
+        lock, loop = asyncio.Lock(), asyncio.get_running_loop()
+        send = lambda text: asyncio.run_coroutine_threadsafe(ws.send(text), loop).result(5)
+        k.send_command = send
+
+        def start(job):
+            task = asyncio.create_task(job)
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        async def answer(audio):
+            async with lock:
+                await v.reply(ws, audio, client, model)
+
+        async def alert(text):
+            async with lock:
+                while recording:
+                    await asyncio.sleep(0.5)
+                print("Alert:", text, flush=True)
+                try:
+                    await ws.send("say")
+                    await ws.send("emo surprised")
+                    for part in v.split_text(text):
+                        res = await asyncio.to_thread(
+                            client.audio.speech.create, model="canopylabs/orpheus-v1-english",
+                            voice=v.VOICE, input=part, response_format="wav")
+                        sound = v.to_robot_audio(await asyncio.to_thread(res.read))
+                        for i in range(0, len(sound), 1024):
+                            await ws.send(sound[i:i + 1024])
+                except Exception as e:
+                    print("Alert error:", e, flush=True)
+                finally:
+                    try:
+                        await ws.send("end")
+                    except websockets.ConnectionClosed:
+                        pass
+
+        try:
+            async for msg in ws:
+                if isinstance(msg, bytes):
+                    if recording and len(pcm) < 300000:
+                        pcm.extend(msg)
+                elif msg == "start":
+                    pcm, recording = bytearray(), True
+                elif msg == "end":
+                    recording = False
+                    start(answer(bytes(pcm)))
+                else:
+                    writer.submit(k.handle_line, msg).add_done_callback(
+                        lambda f: f.exception() and print("Save error:", f.exception()))
+                    text = find_alerts(msg, hot)
+                    if text:
+                        start(alert(text))
+        finally:
+            if k.send_command is send:
+                k.send_command = None
 
     async def control(ws):
         async def status():
