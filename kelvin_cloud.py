@@ -197,15 +197,35 @@ async def main():
         async def status():
             while True:
                 age = round(k.time.time() - k.latest["ts"], 1) if k.latest["ts"] else None
-                await ws.send(json.dumps({"temps": k.latest["temps"], "age": age, "device": k.send_command is not None}))
-                await asyncio.sleep(0.5)
+                relay_on = (k.send_command is None) and (age is not None and age < 15)
+                await ws.send(json.dumps({
+                    "temps": k.latest["temps"],
+                    "ts": round(k.latest["ts"], 3) if k.latest["ts"] else 0,
+                    "age": age,
+                    "device": k.send_command is not None,
+                    "relay": relay_on,
+                }))
+                await asyncio.sleep(0.25)
 
         ui_clients.add(ws)
-        await ws.send(json.dumps({"volume": state["volume"], "voice": state["voice"], "state": snapshot()}))
+        hist = await asyncio.to_thread(k.recent_history, 15)
+        await ws.send(json.dumps({"volume": state["volume"], "voice": state["voice"], "state": snapshot(), "history": hist}))
         ticker = asyncio.create_task(status())
         try:
             async for msg in ws:
                 data = json.loads(msg)
+                if "usb_temps" in data and k.send_command is None:
+                    vals = data["usb_temps"]
+                    if isinstance(vals, list) and len(vals) == 6:
+                        if k.latest["alarm"] is None and isinstance(data.get("usb_alarm"), (int, float)):
+                            k.latest["alarm"] = float(data["usb_alarm"])
+                        line = ",".join("nan" if x is None else f"{float(x):.3f}" for x in vals)
+                        parsed, _, incidents = k.parse_and_detect(line)
+                        if parsed:
+                            writer.submit(k.persist_parsed, parsed).add_done_callback(
+                                lambda f: f.exception() and print("Save error:", f.exception()))
+                        if incidents:
+                            k.dispatch_incidents_async(incidents)
                 if data.get("backup"):
                     await ws.send(json.dumps({"backup": await asyncio.to_thread(backup)}))
                 if "volume" in data:

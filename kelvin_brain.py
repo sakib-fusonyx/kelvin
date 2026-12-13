@@ -70,11 +70,14 @@ db = connect()
 
 latest = {"ts": 0.0, "temps": [None] * 6, "alarm": None, "faults": [None] * 6}
 bucket = {"sec": None, "vals": [[] for _ in range(6)]}
+_live_ring = deque(maxlen=1800)                       # ~15m high-res ring buffer for instant UI/mobile sync
+_events_ring = deque(maxlen=8)                        # latest events in RAM for instant zero-DB alert emails
 _hist = [deque(maxlen=120) for _ in range(6)]        # ~60s rolling samples for rapid spike detection
 _active_seen = set()                                  # channels seen with valid probes since boot
 _hot_voice = set()                                    # over-limit voice alert hysteresis
 _hot_email = set()                                    # channels for which an over-limit email was sent
 _email_sent_at = {}                                   # (kind, idx) -> last sent ts
+_email_sent_sev = {}                                  # (kind, idx) -> last severity sent for instant escalation
 _email_hour_log = deque(maxlen=30)                    # global hourly spam guard
 _cached_models = {}
 _clients = {}
@@ -139,22 +142,23 @@ def clock(ts):
 
 def _channel_rate(idx):
     pts = _hist[idx]
-    if len(pts) < 6:
+    if len(pts) < 4:
         return None
     dt = pts[-1][0] - pts[0][0]
-    if dt < 10.0:
+    if dt < 4.5:
         return None
+    # Compare recent 1.5s mean vs earliest 1.5s mean to catch thermal spikes within ~5s
     t_end = pts[-1][0]
     t_start = pts[0][0]
-    early = [v for ts, v in pts if ts <= t_start + 4.0]
-    late = [v for ts, v in pts if ts >= t_end - 4.0]
+    early = [v for ts, v in pts if ts <= t_start + 1.5]
+    late = [v for ts, v in pts if ts >= t_end - 1.5]
     if not early or not late:
         return None
-    mid_dt = (t_end - 2.0) - (t_start + 2.0)
-    if mid_dt < 6.0:
+    mid_dt = (t_end - 0.75) - (t_start + 0.75)
+    if mid_dt < 2.5:
         return None
     delta = (sum(late) / len(late)) - (sum(early) / len(early))
-    if abs(delta) < 3.0:
+    if abs(delta) < 2.5:
         return None
     return delta * 60.0 / mid_dt
 
@@ -173,6 +177,7 @@ def parse_and_detect(line, now=None):
     s = line.strip()
     if s.startswith("#"):
         ev_text = s[1:].strip()
+        _events_ring.appendleft(f"{clock(now)}  {ev_text}")
         m = re.match(r"T(\d)\s+(no probe|FAULT|BOARD ERROR|OK)", ev_text)
         voice = None
         incidents = []
@@ -230,6 +235,7 @@ def parse_and_detect(line, now=None):
         return None, None, []
     temps = [None if math.isnan(t) else t for t in temps]
     latest.update(ts=now, temps=temps)
+    _live_ring.append((round(now, 3), [None if x is None else round(x, 3) for x in temps]))
 
     limit = latest["alarm"]
     new_hot_voice = []
@@ -297,6 +303,26 @@ def parse_and_detect(line, now=None):
 
     voice = f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}." if new_hot_voice else None
     return ("temps", temps), voice, incidents
+
+
+def recent_history(minutes=15, limit=900):
+    """Recent timeline [[ts, [t1..t6]], ...] so mobile/desktop browsers show full live history immediately."""
+    now = time.time()
+    cutoff = now - minutes * 60
+    pts = [[ts, vals] for ts, vals in list(_live_ring) if ts >= cutoff]
+    if not pts:
+        by_ts = {}
+        for ts, ch, avg in run(
+            "SELECT ts, ch, avg FROM samples WHERE ts>=? ORDER BY ts ASC", (cutoff,)
+        ):
+            row = by_ts.setdefault(round(ts, 3), [None] * 6)
+            if 1 <= ch <= 6 and avg is not None:
+                row[ch - 1] = round(avg, 3)
+        pts = [[ts, vals] for ts, vals in sorted(by_ts.items())]
+    if len(pts) > limit:
+        step = max(1, len(pts) // limit)
+        pts = pts[::step][-limit:]
+    return {"now": round(now, 3), "pts": pts}
 
 
 def persist_parsed(parsed, now=None):
@@ -412,25 +438,33 @@ def _quick_ai_insight(headline, stats_map):
     return "Automatic telemetry alert from your ESP32 PULSE logger. Inspect heater load, thermocouple contact, and Studio live graph."
 
 
-def _recent_channel_stats():
-    since = time.time() - 600
+def _recent_channel_stats(fast=False):
     out = {}
-    try:
-        for ch, lo, hi, avg in run(
-            "SELECT ch, MIN(lo), MAX(hi), AVG(avg) FROM samples WHERE ts>=? GROUP BY ch", (since,)
-        ):
-            out[ch - 1] = {"min": round(lo, 1), "max": round(hi, 1), "avg": round(avg, 1)}
-    except Exception:
-        pass
+    if not fast:
+        since = time.time() - 600
+        try:
+            for ch, lo, hi, avg in run(
+                "SELECT ch, MIN(lo), MAX(hi), AVG(avg) FROM samples WHERE ts>=? GROUP BY ch", (since,)
+            ):
+                out[ch - 1] = {"min": round(lo, 1), "max": round(hi, 1), "avg": round(avg, 1)}
+            if out:
+                return out
+        except Exception:
+            pass
+    # Ultra-fast RAM fallback from _live_ring (0 ms, no Turso network round-trip)
+    for i in range(6):
+        vals = [v[i] for _, v in list(_live_ring) if v[i] is not None]
+        if vals:
+            out[i] = {"min": round(min(vals), 1), "max": round(max(vals), 1), "avg": round(sum(vals) / len(vals), 1)}
     return out
 
 
-def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_note="", custom_note=""):
+def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_note="", custom_note="", fast=False):
     now_str = clock(time.time())
     limit = latest["alarm"]
     temps = latest["temps"]
     faults = latest["faults"]
-    stats_map = _recent_channel_stats()
+    stats_map = _recent_channel_stats(fast=fast)
     palette = {
         "CRITICAL": ("#DC2626", "#FEF2F2", "#991B1B", "CRITICAL ALERT"),
         "WARNING": ("#D97706", "#FFFBEB", "#92400E", "WARNING"),
@@ -440,7 +474,21 @@ def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_not
     accent, tint_bg, tint_fg, badge = palette.get(severity, palette["INFO"])
 
     if not ai_note:
-        ai_note = _quick_ai_insight(headline, {k: v for k, v in stats_map.items()})
+        if fast:
+            if focus_idx is not None:
+                lbl = _ch_label(focus_idx)
+                t_val = temps[focus_idx]
+                rate = _channel_rate(focus_idx)
+                extra = []
+                if t_val is not None and limit is not None:
+                    extra.append(f"{t_val:.1f}°C vs {limit:.1f}°C limit")
+                if rate is not None:
+                    extra.append(f"rate {rate:+.1f}°C/min")
+                ai_note = f"Instant alert on {lbl}" + (f" ({', '.join(extra)})." if extra else ".") + " Inspect probe, heater load, or open Studio live."
+            else:
+                ai_note = headline
+        else:
+            ai_note = _quick_ai_insight(headline, {k: v for k, v in stats_map.items()})
 
     hero_html = ""
     if focus_idx is not None:
@@ -516,7 +564,9 @@ def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_not
           </td>
         </tr>""")
 
-    evs = recent_events(5)
+    evs = list(_events_ring)[:5] if (fast and _events_ring) else ([] if fast else recent_events(5))
+    if not evs:
+        evs = ["live telemetry stream active"]
     ev_html = "".join(
         f'<div style="padding:3px 0;color:#475569;font-size:11.5px;border-bottom:1px dashed #E2E8F0">{html_lib.escape(e)}</div>'
         for e in evs
@@ -639,7 +689,7 @@ def _deliver_email_blocking(to_addr, subject, text_body, html_body):
 
 
 def dispatch_incidents_async(incidents):
-    """Send Gmail alerts in background thread with cooldown + hourly cap."""
+    """Send Gmail alerts immediately in background thread with cooldown + escalation."""
     if not incidents or not _email_cfg["on"]:
         return
     to_addr = _email_cfg["to"]
@@ -655,10 +705,14 @@ def dispatch_incidents_async(incidents):
     chosen = []
     for inc in incidents:
         key = inc["key"]
-        eff_cd = 20 if inc["kind"] == "RECOVERY" else cd
+        eff_cd = 15 if inc["kind"] == "RECOVERY" else cd
         last_t = _email_sent_at.get(key, 0.0)
-        if now - last_t >= eff_cd:
+        escalated = inc["severity"] == "CRITICAL" and _email_sent_sev.get(key) != "CRITICAL"
+        if escalated or now - last_t >= eff_cd:
             _email_sent_at[key] = now
+            _email_sent_sev[key] = inc["severity"]
+            if inc["kind"] == "RECOVERY":
+                _email_sent_sev.pop(("high", inc["idx"]), None)
             chosen.append(inc)
     if not chosen:
         return
@@ -678,7 +732,7 @@ def dispatch_incidents_async(incidents):
     def worker():
         try:
             text_b, html_b = build_alert_email(
-                subject, headline, severity=sev, focus_idx=primary["idx"], custom_note=note
+                subject, headline, severity=sev, focus_idx=primary["idx"], custom_note=note, fast=True
             )
             via = _deliver_email_blocking(to_addr, subject, text_b, html_b)
             _emit_log(f"[Email] Sent alert ({primary['label']}): {via}")

@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#FFFFFF">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>PULSE Studio · Thermocouple Logger</title>
 <style>
   :root{
@@ -42,7 +44,17 @@
   .grp{display:flex;align-items:center;gap:6px}
 
   .main-grid{display:grid;grid-template-columns:1fr 330px;gap:10px;flex:1;min-height:0}
-  @media (max-width:1080px){.main-grid{grid-template-columns:1fr;min-height:auto}}
+  @media (max-width:1080px){
+    .main-grid{grid-template-columns:1fr;min-height:auto}
+    .left-col,.ai-side{height:auto;overflow:visible}
+    .canvaswrap{min-height:240px;height:38vh;max-height:360px}
+    #plot{touch-action:pan-y}
+  }
+  @media (max-width:640px){
+    body{padding:8px 10px}
+    .bar button{height:30px;padding:0 9px;font-size:12px}
+    #eyes{max-height:118px}
+  }
 
   .left-col{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0;height:100%}
   .graph{background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:8px 10px 6px;display:flex;flex-direction:column;gap:5px;flex:1;min-height:170px;transition:border-color .15s}
@@ -59,7 +71,8 @@
 
   .cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;flex-shrink:0}
   @media (max-width:1280px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
-  @media (max-width:560px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media (max-width:640px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media (max-width:640px){.ch .val{font-size:18px}}
   .ch{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;padding:6px 10px 5px;cursor:pointer;user-select:none;text-align:left;height:auto;display:block;width:100%}
   .ch.off{opacity:.45}
   .ch .name{display:flex;align-items:center;gap:5px;font-weight:600;font-size:12px}
@@ -118,6 +131,7 @@
   <div class="grp">Access Key <input id="cloudKey" type="password" placeholder="KELVIN_KEY" style="width:145px"></div>
   <button class="cloud" id="cloudGo">Connect Now</button>
   <button id="cloudBk" disabled>Cloud Backup JSON</button>
+  <button class="sm" id="copyMobLink">Copy Mobile Link</button>
   <span class="hint" id="cloudState">Disconnected</span>
 </div>
 
@@ -266,7 +280,7 @@ let last = Array(N).fill(null), mins = Array(N).fill(null), maxs = Array(N).fill
 const visible = Array(N).fill(true);
 let recording = false, rows = [], dirty = true;
 let port = null, reader = null, keepReading = false;
-let ws = null, cloudConnected = false, espOnline = false;
+let ws = null, cloudConnected = false, espOnline = false, lastRelay = 0, lastCloudTs = 0;
 let alarm = 100, winS = 30, fixed = null, hover = null, viewMode = "combined", graphActive = false;
 const CEIL = { K: 1372, J: 1200, T: 400, N: 1300, E: 1000, S: 1768, R: 1768, B: 1820 };
 let tcCeil = CEIL.K;
@@ -321,13 +335,44 @@ function ingestTemps(v){
     if (x !== null){ mins[i] = mins[i] === null ? x : Math.min(mins[i], x); maxs[i] = maxs[i] === null ? x : Math.max(maxs[i], x); }
   });
   if (recording) rows.push([iso, t.toFixed(3), ...v.map(x => x === null ? "" : x.toFixed(3))]);
+  if (port && cloudOk() && !espOnline && now - lastRelay >= 0.45){
+    lastRelay = now;
+    wsSend({ usb_temps: v, usb_alarm: alarm });
+  }
   checkAlarm(now);
+  dirty = true;
+}
+
+function applyHistory(hist){
+  if (!hist || !Array.isArray(hist.pts) || !hist.pts.length || samples.length) return;
+  const srvNow = hist.now || Date.now() / 1000;
+  const nowPerf = performance.now() / 1000;
+  for (const [tsUnix, raw] of hist.pts){
+    if (!Array.isArray(raw) || raw.length !== N) continue;
+    const v = raw.map(x => (x !== null && Number.isFinite(x) && x < tcCeil - 1) ? x : null);
+    const t = (nowPerf - t0) - Math.max(0, srvNow - tsUnix);
+    samples.push({ t, iso: new Date(tsUnix * 1000).toISOString(), v });
+    v.forEach((x, i) => {
+      openCh[i] = x === null;
+      last[i] = x;
+      if (x !== null){
+        mins[i] = mins[i] === null ? x : Math.min(mins[i], x);
+        maxs[i] = maxs[i] === null ? x : Math.max(maxs[i], x);
+      }
+    });
+  }
+  if (samples.length > MAXS) samples.splice(0, samples.length - MAXS);
+  const tail = hist.pts[hist.pts.length - 1];
+  if (tail && tail[0]) lastCloudTs = tail[0];
   dirty = true;
 }
 
 /* ---------- USB serial ---------- */
 const hasSerial = "serial" in navigator;
-if (!hasSerial){ $("unsupported").classList.add("show"); $("connectBtn").disabled = true; }
+if (!hasSerial){
+  $("connectBtn").style.display = "none";
+  if (!/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) $("unsupported").classList.add("show");
+}
 function setStatus(text, kind){ $("statusText").textContent = text; $("dot").className = "dot " + (kind || ""); }
 function setConnectedUI(on){ const b = $("connectBtn"); b.textContent = on ? "Disconnect USB" : "Connect USB"; b.className = on ? "danger" : "primary"; }
 
@@ -392,6 +437,12 @@ if (hasSerial) navigator.serial.addEventListener("disconnect", () => { if (port)
 const cloudOk = () => ws && ws.readyState === WebSocket.OPEN;
 function wsSend(obj){ if (cloudOk()) ws.send(JSON.stringify(obj)); }
 $("cloudHost").value = localStorage.getItem("pulseHost") || location.host || "kelvin-sakib.onrender.com";
+const urlKey = new URLSearchParams((location.hash || "").replace(/^#/, "")).get("key")
+  || new URLSearchParams(location.search || "").get("key");
+if (urlKey){
+  localStorage.setItem("kkey", urlKey);
+  if (location.protocol !== "file:") try{ history.replaceState(null, "", location.pathname); }catch(_){}
+}
 $("cloudKey").value = localStorage.getItem("kkey") || "";
 
 function applyCloudState(st){
@@ -476,15 +527,21 @@ function connectCloud(){
       a.click();
     }
     if (m.state) applyCloudState(m.state);
+    if (m.history && !port) applyHistory(m.history);
     if ("volume" in m){ $("volRange").value = m.volume; $("volNum").textContent = m.volume; }
     if (m.voice) $("voiceSel").value = m.voice;
     if ("device" in m){
       espOnline = !!m.device;
-      if (cloudConnected) $("cloudState").textContent = espOnline ? "Connected · ESP online" : "Connected · ESP offline";
+      if (cloudConnected) $("cloudState").textContent = espOnline ? "Connected · ESP online" : (m.relay ? "Connected · USB Relay" : "Connected · ESP offline");
     }
     if (m.temps && !port){
-      if (m.age !== null && m.age < 15) ingestTemps(m.temps);
-      if (!port) setStatus((m.age === null ? "Cloud · no data" : m.age < 15 ? "Cloud · Live" : `Cloud · ${m.age}s old`) + (espOnline ? " · ESP" : ""), m.age !== null && m.age < 15 ? "ok" : "warn");
+      const isNew = m.ts ? m.ts !== lastCloudTs : true;
+      if (m.age !== null && m.age < 15 && isNew){
+        if (m.ts) lastCloudTs = m.ts;
+        ingestTemps(m.temps);
+      }
+      const src = espOnline ? " · ESP" : (m.relay ? " · Relay" : "");
+      if (!port) setStatus((m.age === null ? "Cloud · Waiting" : m.age < 15 ? "Cloud · Live" : `Cloud · ${m.age}s old`) + src, m.age !== null && m.age < 15 ? "ok" : "warn");
     }
     if (m.answer) appendLog("Pulse: " + m.answer);
     if (m.log) appendLog(m.log);
@@ -494,6 +551,14 @@ $("cloudToggleBtn").onclick = () => $("cloudBar").classList.toggle("open");
 $("mailBtn").onclick = () => $("mailBar").classList.toggle("open");
 $("cloudGo").onclick = () => cloudConnected ? ws.close() : connectCloud();
 $("cloudBk").onclick = () => wsSend({ backup: true });
+$("copyMobLink").onclick = async () => {
+  const host = $("cloudHost").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "") || "kelvin-sakib.onrender.com";
+  const key = $("cloudKey").value.trim();
+  if (!key){ $("info").textContent = "Enter Access Key first before copying mobile link."; return; }
+  const link = `https://${host}/#key=${encodeURIComponent(key)}`;
+  try { await navigator.clipboard.writeText(link); $("info").textContent = "Copied 1-tap mobile link! Open it on your phone & Add to Home Screen."; }
+  catch(_){ $("info").textContent = "Mobile link: " + link; }
+};
 
 /* ---------- Minimal Squircle AI Eyes (160x90 white/black geometry, no text) ---------- */
 const eyeCv = $("eyes");
@@ -799,7 +864,7 @@ function updateStatus(){
   if (age > 2) setStatus("USB · No data", "warn");
   else if (arrivals.length > 2){
     const hz = (arrivals.length - 1) / Math.max(arrivals[arrivals.length - 1] - arrivals[0], 1e-6);
-    setStatus(`USB · ${hz.toFixed(1)} Hz`, "ok");
+    setStatus(`USB · ${hz.toFixed(1)} Hz` + (cloudOk() && !espOnline ? " · Relay" : ""), "ok");
   }
 }
 let lastSlow = 0;
@@ -1062,7 +1127,7 @@ $("clearBtn").onclick = () => {
 window.addEventListener("pointerdown", ensureAudio);
 $("soundBtn").onclick = () => { soundOn = !soundOn; store.set("sound", soundOn); updateSoundBtn(); if (soundOn){ ensureAudio(); beep(1); } };
 updateSoundBtn();
-if (!("showSaveFilePicker" in window)) $("autoSave").disabled = true;
+if (!("showSaveFilePicker" in window)) $("autoLbl").style.display = "none";
 if ($("cloudKey").value) connectCloud();
 requestAnimationFrame(frame);
 })();
