@@ -164,10 +164,7 @@ async def main():
                 try:
                     await ws.send("say")
                     await ws.send("emo surprised")
-                    for part in v.split_text(text):
-                        sound = await v.speak_pcm(part)
-                        for i in range(0, len(sound), 1024):
-                            await ws.send(sound[i:i + 1024])
+                    await v.send_speech(ws, text)
                 except Exception as e:
                     print("Alert error:", e, flush=True)
                     await notify_ui({"log": f"Alert error: {e}"})

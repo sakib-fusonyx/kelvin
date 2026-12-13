@@ -21,7 +21,7 @@ Your reply is spoken aloud: under 180 characters, plain sentences, no lists or s
 Start with one mood tag: [neutral] [happy] [excited] [sad] [surprised] [love]."""
 
 
-def split_text(text, limit=195):
+def split_text(text, limit=600):
     parts, cur = [], ""
     for word in text.split():
         if len(cur) + len(word) + 1 > limit:
@@ -29,6 +29,11 @@ def split_text(text, limit=195):
             cur = ""
         cur = (cur + " " + word).strip()
     return (parts + [cur] if cur else parts)[:3]
+
+
+def clean_for_speech(text):
+    text = re.sub(r"[*_`#]+", "", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def to_robot_audio_16k(pcm_16k):
@@ -64,6 +69,18 @@ async def speak_pcm(text, voice=None):
         if chunk["type"] == "audio":
             mp3.extend(chunk["data"])
     return await asyncio.to_thread(mp3_to_robot_audio, bytes(mp3))
+
+
+async def send_speech(ws, text):
+    """Synthesize and stream speech in paced 2048-byte chunks to prevent buffer drops."""
+    cleaned = clean_for_speech(text)
+    if not cleaned:
+        return
+    for part in split_text(cleaned, limit=600):
+        audio = await speak_pcm(part)
+        for i in range(0, len(audio), 2048):
+            await ws.send(audio[i:i + 2048])
+            await asyncio.sleep(0.03)
 
 
 def transcribe(pcm):
@@ -115,10 +132,7 @@ async def reply(ws, pcm, client, model, notify=None):
         print("Pulse:", text, flush=True)
         await log_ui(f"Pulse (voice): {text}")
         await ws.send("emo " + (tag.group(1).lower() if tag else "neutral"))
-        for part in split_text(text):
-            audio = await speak_pcm(part)
-            for i in range(0, len(audio), 1024):
-                await ws.send(audio[i:i + 1024])
+        await send_speech(ws, text)
     except Exception as e:
         print("Voice error:", e, flush=True)
         await log_ui(f"Voice error: {e}")
