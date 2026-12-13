@@ -71,9 +71,8 @@
   .ch canvas{width:100%;height:28px;display:block;margin-top:2px}
 
   .ai-side{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:7px;min-width:0;min-height:0;height:100%;overflow-y:auto}
-  .oled-box{background:#020611;border:2px solid #CBD5E1;border-radius:10px;padding:6px 8px;display:flex;flex-direction:column;align-items:center;gap:3px;flex-shrink:0}
-  #eyes{width:210px;max-width:100%;aspect-ratio:2/1;display:block}
-  .oled-meta{display:flex;width:100%;justify-content:space-between;font-size:10.5px;color:#38BDF8;font-family:ui-monospace,monospace}
+  .oled-box{background:#FFFFFF;border:1px solid var(--line);border-radius:12px;padding:8px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  #eyes{width:100%;max-height:132px;aspect-ratio:16/9;display:block}
 
   .sec-title{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);flex-shrink:0}
   .btn-row{display:flex;flex-wrap:wrap;gap:4px;flex-shrink:0}
@@ -157,7 +156,6 @@
   <aside class="ai-side">
     <div class="oled-box">
       <canvas id="eyes"></canvas>
-      <div class="oled-meta"><span id="eyeMood">MOOD: NEUTRAL</span><span id="espLink">ESP: OFFLINE</span></div>
     </div>
 
     <div class="sec-title">Hardware &amp; Siren Controls</div>
@@ -407,8 +405,7 @@ function applyCloudState(st){
   }
   if (Array.isArray(st.notes)) renderNotes(st.notes);
   espOnline = !!st.device;
-  $("espLink").textContent = espOnline ? "ESP: ONLINE" : "ESP: OFFLINE";
-  $("espLink").style.color = espOnline ? "#4ADE80" : "#F87171";
+  $("cloudState").textContent = cloudConnected ? (espOnline ? "Connected · ESP online" : "Connected · ESP offline") : "Disconnected";
 }
 
 function renderNotes(list){
@@ -445,7 +442,6 @@ function connectCloud(){
     $("cloudGo").textContent = "Connect Now";
     $("cloudGo").className = "cloud";
     $("cloudBk").disabled = true;
-    $("espLink").textContent = "ESP: OFFLINE";
     if (!port) setStatus("Not connected", "");
   };
   ws.onmessage = e => {
@@ -461,12 +457,11 @@ function connectCloud(){
     if (m.voice) $("voiceSel").value = m.voice;
     if ("device" in m){
       espOnline = !!m.device;
-      $("espLink").textContent = espOnline ? "ESP: ONLINE" : "ESP: OFFLINE";
-      $("espLink").style.color = espOnline ? "#4ADE80" : "#F87171";
+      if (cloudConnected) $("cloudState").textContent = espOnline ? "Connected · ESP online" : "Connected · ESP offline";
     }
     if (m.temps && !port){
       if (m.age !== null && m.age < 15) ingestTemps(m.temps);
-      if (!port) setStatus(m.age === null ? "Cloud · no data" : m.age < 15 ? "Cloud · Live" : `Cloud · ${m.age}s old`, m.age !== null && m.age < 15 ? "ok" : "warn");
+      if (!port) setStatus((m.age === null ? "Cloud · no data" : m.age < 15 ? "Cloud · Live" : `Cloud · ${m.age}s old`) + (espOnline ? " · ESP" : ""), m.age !== null && m.age < 15 ? "ok" : "warn");
     }
     if (m.answer) appendLog("Pulse: " + m.answer);
     if (m.log) appendLog(m.log);
@@ -476,39 +471,40 @@ $("cloudToggleBtn").onclick = () => $("cloudBar").classList.toggle("open");
 $("cloudGo").onclick = () => cloudConnected ? ws.close() : connectCloud();
 $("cloudBk").onclick = () => wsSend({ backup: true });
 
-/* ---------- Full-Screen Proportional OLED AI Eyes (128x64 geometry) ---------- */
+/* ---------- Minimal Squircle AI Eyes (160x90 white/black geometry, no text) ---------- */
 const eyeCv = $("eyes");
 let nextBlink = 0, blinkEnd = 0, blinkStart = 0, nextLook = 0, lookTX = 0, lookTY = 0, lookCX = 0, lookCY = 0;
+const eyeCur = [
+  { ew: 63, eh: 63, er: 21, cx0: 40.5, cy0: 45, slant: 0, lidTop: 0, cheek: 0 },
+  { ew: 63, eh: 63, er: 21, cx0: 119.5, cy0: 45, slant: 0, lidTop: 0, cheek: 0 }
+];
 function currentEyeMood(){
   if (alarmOn) return "angry";
   if (aiMood && aiMood !== "neutral") return aiMood;
-  if (!last.some(v => v !== null)) return "sad";
-  return ((Date.now() / 1000 | 0) % 25 < 3) ? "happy" : "neutral";
+  if ((port || cloudConnected) && samples.length && !last.some(v => v !== null)) return "sad";
+  return (samples.length && ((Date.now() / 1000 | 0) % 25 < 3)) ? "happy" : "neutral";
 }
 function drawAIEyes(ts){
   const { x, w, h } = fitCanvas(eyeCv);
-  x.clearRect(0, 0, w, h);
-  const sx = w / 128, sy = h / 64, sr = Math.min(sx, sy);
+  x.fillStyle = "#FFFFFF"; x.fillRect(0, 0, w, h);
+  const s = Math.min(w / 160, h / 90), ox = (w - 160 * s) / 2, oy = (h - 90 * s) / 2;
   const mood = currentEyeMood();
-  $("eyeMood").textContent = "MOOD: " + mood.toUpperCase();
 
-  if (ts > nextBlink){ blinkStart = ts; blinkEnd = ts + 170; nextBlink = ts + 2500 + Math.random() * 3000; }
-  if (ts > nextLook){ lookTX = (Math.floor(Math.random() * 3) - 1) * 9; lookTY = (Math.floor(Math.random() * 3) - 1) * 3.5; nextLook = ts + 3000 + Math.random() * 3500; }
-  lookCX += (lookTX - lookCX) * 0.16; lookCY += (lookTY - lookCY) * 0.16;
+  if (ts > nextBlink){ blinkStart = ts; blinkEnd = ts + 170; nextBlink = ts + 2600 + Math.random() * 3200; }
+  if (ts > nextLook){ lookTX = (Math.floor(Math.random() * 3) - 1) * 4.5; lookTY = (Math.floor(Math.random() * 3) - 1) * 2.5; nextLook = ts + 3200 + Math.random() * 3400; }
+  lookCX += (lookTX - lookCX) * 0.14; lookCY += (lookTY - lookCY) * 0.14;
   let blink = 0;
-  if (ts < blinkEnd){ const f = (ts - blinkStart) / 170; blink = (f < 0.3 || f > 0.7) ? 0.55 : 1.0; }
-
-  const col = mood === "angry" ? "#F87171" : mood === "love" ? "#FB7185" : "#38BDF8";
-  x.fillStyle = col; x.shadowColor = col; x.shadowBlur = 10;
+  if (ts < blinkEnd){ const f = (ts - blinkStart) / 170; blink = Math.sin(Math.min(1, Math.max(0, f)) * Math.PI); }
 
   if (mood === "love"){
-    const s = (12 + 1.5 * Math.sin(ts * 0.01)) * sy;
-    for (const baseX of [33, 95]){
-      const cx = (baseX + lookCX) * sx, cy = (31 + lookCY) * sy;
+    const hs = (17 + 1.6 * Math.sin(ts * 0.01)) * s;
+    x.fillStyle = "#000000";
+    for (const baseX of [40.5, 119.5]){
+      const cx = ox + (baseX + lookCX) * s, cy = oy + (44 + lookCY) * s;
       x.beginPath();
-      x.moveTo(cx, cy + s * 1.1);
-      x.bezierCurveTo(cx - s * 1.6, cy - s * 0.1, cx - s * 0.8, cy - s * 1.3, cx, cy - s * 0.35);
-      x.bezierCurveTo(cx + s * 0.8, cy - s * 1.3, cx + s * 1.6, cy - s * 0.1, cx, cy + s * 1.1);
+      x.moveTo(cx, cy + hs * 1.15);
+      x.bezierCurveTo(cx - hs * 1.65, cy - hs * 0.1, cx - hs * 0.85, cy - hs * 1.35, cx, cy - hs * 0.35);
+      x.bezierCurveTo(cx + hs * 0.85, cy - hs * 1.35, cx + hs * 1.65, cy - hs * 0.1, cx, cy + hs * 1.15);
       x.fill();
     }
     requestAnimationFrame(drawAIEyes);
@@ -516,52 +512,50 @@ function drawAIEyes(ts){
   }
 
   for (let side = 0; side < 2; side++){
-    let ew = 48, eh = 50, er = 14, cx0 = side === 0 ? 33 : 95, cy0 = 32, slant = 0, lidTop = 0, cheek = 0;
-    if (mood === "happy"){ eh = 46; cheek = 30; cy0 = 42; }
-    else if (mood === "excited"){ if (side === 0){ ew = 52; eh = 56; } else { eh = 46; cheek = 30; cy0 = 42; } }
-    else if (mood === "sad"){ ew = 46; eh = 42; slant = -18; cy0 = 37; }
-    else if (mood === "sleepy"){ eh = 40; lidTop = 0.55; cy0 = 30; }
-    else if (mood === "surprised"){ ew = 38; eh = 58; er = 18; cx0 = side === 0 ? 29 : 99; }
-    else if (mood === "angry"){ eh = 44; slant = 22; cy0 = 34; }
+    let tgt = { ew: 63, eh: 63, er: 21, cx0: side === 0 ? 40.5 : 119.5, cy0: 45, slant: 0, lidTop: 0, cheek: 0 };
+    if (mood === "happy") tgt = { ew: 64, eh: 58, er: 21, cx0: side === 0 ? 40.5 : 119.5, cy0: 54, slant: 0, lidTop: 0, cheek: 36 };
+    else if (mood === "excited") tgt = side === 0
+      ? { ew: 66, eh: 68, er: 22, cx0: 40.5, cy0: 45, slant: 0, lidTop: 0, cheek: 0 }
+      : { ew: 64, eh: 58, er: 21, cx0: 119.5, cy0: 54, slant: 0, lidTop: 0, cheek: 36 };
+    else if (mood === "sad") tgt = { ew: 60, eh: 54, er: 20, cx0: side === 0 ? 40.5 : 119.5, cy0: 48, slant: -20, lidTop: 0, cheek: 0 };
+    else if (mood === "sleepy") tgt = { ew: 63, eh: 52, er: 20, cx0: side === 0 ? 40.5 : 119.5, cy0: 46, slant: 0, lidTop: 0.56, cheek: 0 };
+    else if (mood === "surprised") tgt = { ew: 56, eh: 72, er: 23, cx0: side === 0 ? 39 : 121, cy0: 45, slant: 0, lidTop: 0, cheek: 0 };
+    else if (mood === "angry") tgt = { ew: 62, eh: 56, er: 20, cx0: side === 0 ? 40.5 : 119.5, cy0: 46, slant: 22, lidTop: 0, cheek: 0 };
 
-    const pw = ew * sx, phBase = eh * sy;
-    const closing = blink > 0.01 && cheek < 8 && lidTop < 0.4;
-    const ph = closing ? Math.max(3, phBase * (1 - blink)) : phBase;
-    const cx = (cx0 + lookCX) * sx, cy = (cy0 + lookCY) * sy;
+    const cur = eyeCur[side];
+    for (const k of Object.keys(cur)) cur[k] += (tgt[k] - cur[k]) * 0.22;
+
+    const closing = blink > 0.02 && cur.cheek < 8 && cur.lidTop < 0.4;
+    const stretch = closing ? 1 + 0.06 * blink : 1;
+    const pw = cur.ew * stretch * s, phBase = cur.eh * s;
+    const ph = closing ? Math.max(3.5 * s, phBase * (1 - blink * 0.92)) : phBase;
+    const cx = ox + (cur.cx0 + lookCX) * s, cy = oy + (cur.cy0 + lookCY) * s;
     const x0 = cx - pw / 2, y0 = cy - ph / 2;
-    const pr = Math.min(er * sr, (ph - 1) / 2, (pw - 1) / 2);
+    const pr = Math.min(cur.er * s, (ph - 1) / 2, (pw - 1) / 2);
 
     x.save();
-    x.beginPath(); x.roundRect(x0, y0, pw, ph, Math.max(2, pr)); x.clip();
+    x.beginPath(); x.roundRect(x0, y0, pw, ph, Math.max(1.5, pr)); x.clip();
+    x.fillStyle = "#000000";
     x.fillRect(x0, y0, pw, ph);
-    x.shadowBlur = 0; x.fillStyle = "#020611";
+    x.fillStyle = "#FFFFFF";
     if (!closing){
-      if (lidTop > 0.01) x.fillRect(x0, y0, pw, ph * lidTop);
-      const sCut = Math.abs(slant) * sy;
+      if (cur.lidTop > 0.01) x.fillRect(x0 - 1, y0 - 1, pw + 2, ph * cur.lidTop + 1);
+      const sCut = Math.abs(cur.slant) * s;
       if (sCut > 1){
-        const cutInner = slant > 0;
+        const cutInner = cur.slant > 0;
         const cutLeft = (side === 0 && !cutInner) || (side === 1 && cutInner);
         x.beginPath();
         if (cutLeft){ x.moveTo(x0 - 1, y0 - 1); x.lineTo(x0 + pw + 1, y0 - 1); x.lineTo(x0 - 1, y0 + sCut); }
         else { x.moveTo(x0 + pw + 1, y0 - 1); x.lineTo(x0 - 1, y0 - 1); x.lineTo(x0 + pw + 1, y0 + sCut); }
         x.closePath(); x.fill();
       }
-      if (cheek > 0.5){
-        const R = pw * 0.75 + 4 * sr;
-        const topY = y0 + ph - cheek * sy;
+      if (cur.cheek > 0.5){
+        const R = pw * 0.72 + 4 * s;
+        const topY = y0 + ph - cur.cheek * s;
         x.beginPath(); x.arc(x0 + pw / 2, topY + R, R, 0, Math.PI * 2); x.fill();
       }
     }
     x.restore();
-    x.fillStyle = col;
-  }
-  x.shadowBlur = 0;
-  if (mood === "sleepy"){
-    x.fillStyle = col; x.font = `bold ${Math.round(11 * sr)}px sans-serif`;
-    const step = ((ts / 450) | 0) % 3;
-    if (step >= 0) x.fillText("z", 101 * sx, 19 * sy);
-    if (step >= 1) x.fillText("z", 108 * sx, 14 * sy);
-    if (step >= 2) x.fillText("Z", 116 * sx, 10 * sy);
   }
   requestAnimationFrame(drawAIEyes);
 }
@@ -863,7 +857,7 @@ document.querySelectorAll("[data-cmd]").forEach(btn => {
   btn.onclick = () => wsSend({ cmd: btn.dataset.cmd });
 });
 $("espMuteBtn").onclick = () => wsSend({ cmd: "set_buzzer " + (espMuted ? "0" : "1") });
-$("moodPick").onchange = () => wsSend({ cmd: "emo " + $("moodPick").value });
+$("moodPick").onchange = () => { aiMood = $("moodPick").value; wsSend({ cmd: "emo " + aiMood }); };
 $("bannerSend").onclick = () => { const t = $("bannerIn").value.trim(); if (t){ wsSend({ cmd: "banner " + t }); $("bannerIn").value = ""; } };
 $("voiceSel").onchange = () => wsSend({ voice: $("voiceSel").value });
 $("volRange").oninput = () => $("volNum").textContent = $("volRange").value;
