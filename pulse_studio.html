@@ -6,10 +6,6 @@
 <title>PULSE Studio · Thermocouple Logger</title>
 <style>
   :root{
-    --bg:#0B1120; --card:#111A2E; --card2:#16223B; --line:#23314D; --text:#E2E8F0; --muted:#8FA3C4;
-    --accent:#3B82F6; --accent-d:#2563EB; --danger:#EF4444; --ok:#22C55E; --warn:#F59E0B; --cyan:#22D3EE;
-  }
-  body.light{
     --bg:#F4F6F9; --card:#FFFFFF; --card2:#F8FAFC; --line:#E3E8EF; --text:#0F172A; --muted:#64748B;
     --accent:#2563EB; --accent-d:#1D4ED8; --danger:#DC2626; --ok:#16A34A; --warn:#D97706; --cyan:#0284C7;
   }
@@ -23,32 +19,33 @@
   button:disabled{opacity:.45;cursor:default}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
   button.primary:hover:not(:disabled){background:var(--accent-d)}
-  button.cloud{background:#0EA5E9;border-color:#0EA5E9;color:#fff;font-weight:600}
+  button.cloud{background:#0284C7;border-color:#0284C7;color:#fff;font-weight:600}
   button.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
   button.rec{color:var(--danger);font-weight:600}
-  button.on{border-color:var(--accent);background:rgba(59,130,246,.15)}
+  button.on{border-color:var(--accent);background:#EFF6FF}
   button.sm{height:28px;padding:0 9px;font-size:12px;border-radius:6px}
-  select,input{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:0 9px;height:34px}
+  select,input{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 9px;height:34px}
   input[type=number]{width:86px}
   input.map{width:92px;letter-spacing:.12em}
 
   .bar{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
   .bar h1{font-size:17px;margin:0 8px 0 0;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:6px}
-  .badge{font-size:11px;padding:2px 7px;border-radius:99px;background:rgba(34,211,238,.15);color:var(--cyan);font-weight:600}
+  .badge{font-size:11px;padding:2px 7px;border-radius:99px;background:#DBEAFE;color:var(--accent);font-weight:700}
   .spacer{flex:1}
   .status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;min-width:130px}
-  .dot{width:9px;height:9px;border-radius:50%;background:#64748B}
-  .dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--danger)}
+  .dot{width:9px;height:9px;border-radius:50%;background:#94A3B8}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--danger)}
 
   .panel-row{display:none;flex-wrap:wrap;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;color:var(--muted)}
   .panel-row.open{display:flex}
   .grp{display:flex;align-items:center;gap:6px}
 
-  .main-grid{display:grid;grid-template-columns:1fr 330px;gap:12px;flex:1;min-height:420px}
+  .main-grid{display:grid;grid-template-columns:1fr 340px;gap:12px;flex:1;min-height:420px}
   @media (max-width:1080px){.main-grid{grid-template-columns:1fr}}
 
   .left-col{display:flex;flex-direction:column;gap:10px;min-width:0}
-  .graph{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;flex:1;min-height:300px}
+  .graph{background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;flex:1;min-height:300px;transition:border-color .15s}
+  .graph.active{border-color:var(--accent)}
   .ghead{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
   .ghead h2{font-size:14px;margin:0;font-weight:600}
   .ghead label{color:var(--muted);display:flex;align-items:center;gap:5px}
@@ -72,9 +69,9 @@
   .ch canvas{width:100%;height:38px;display:block;margin-top:3px}
 
   .ai-side{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
-  .oled-box{background:#040812;border:2px solid #1E293B;border-radius:12px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:4px;box-shadow:inset 0 0 20px rgba(34,211,238,.08)}
-  #eyes{width:100%;height:110px;display:block}
-  .oled-meta{display:flex;width:100%;justify-content:space-between;font-size:11px;color:#67E8F9;font-family:ui-monospace,monospace}
+  .oled-box{background:#020611;border:2px solid #CBD5E1;border-radius:12px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:4px}
+  #eyes{width:100%;aspect-ratio:2/1;display:block}
+  .oled-meta{display:flex;width:100%;justify-content:space-between;font-size:11px;color:#38BDF8;font-family:ui-monospace,monospace}
 
   .sec-title{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-top:2px}
   .btn-row{display:flex;flex-wrap:wrap;gap:5px}
@@ -111,7 +108,6 @@
   <button id="xlsxBtn" disabled>Export Excel</button>
   <button id="clearBtn">Clear</button>
   <button id="soundBtn">🔔 Sound on</button>
-  <button id="themeBtn">☀ Light</button>
   <button id="setBtn" aria-expanded="false">Settings</button>
 </div>
 
@@ -133,10 +129,10 @@
 
 <div class="main-grid">
   <div class="left-col">
-    <section class="graph">
+    <section class="graph" id="graphBox">
       <div class="ghead">
         <h2>Live temperature</h2>
-        <span class="hint">Scroll = zoom · drag = pan · double-click = live</span>
+        <span class="hint">Click graph to zoom · drag = pan · double-click = live</span>
         <button id="liveBtn" class="primary sm" style="display:none">Back to live</button>
         <div class="spacer"></div>
         <select id="view"><option value="combined">Combined</option><option value="separate">Separate lanes</option></select>
@@ -223,7 +219,7 @@
 (() => {
 "use strict";
 const N = 6, BAUD = 115200, MAXS = 40000;
-const COLORS = ["#3B82F6","#EF4444","#10B981","#F59E0B","#A855F7","#06B6D4"];
+const COLORS = ["#2563EB","#EF4444","#10B981","#F59E0B","#8B5CF6","#0891B2"];
 const $ = id => document.getElementById(id);
 
 /* ---------- helpers ---------- */
@@ -260,7 +256,7 @@ const visible = Array(N).fill(true);
 let recording = false, rows = [], dirty = true;
 let port = null, reader = null, keepReading = false;
 let ws = null, cloudConnected = false, espOnline = false;
-let alarm = 100, winS = 30, fixed = null, hover = null, viewMode = "combined";
+let alarm = 100, winS = 30, fixed = null, hover = null, viewMode = "combined", graphActive = false;
 const CEIL = { K: 1372, J: 1200, T: 400, N: 1300, E: 1000, S: 1768, R: 1768, B: 1820 };
 let tcCeil = CEIL.K;
 const openCh = Array(N).fill(false);
@@ -384,7 +380,7 @@ if (hasSerial) navigator.serial.addEventListener("disconnect", () => { if (port)
 /* ---------- Cloud WebSocket ---------- */
 const cloudOk = () => ws && ws.readyState === WebSocket.OPEN;
 function wsSend(obj){ if (cloudOk()) ws.send(JSON.stringify(obj)); }
-$("cloudHost").value = localStorage.getItem("pulseHost") || "kelvin-sakib.onrender.com";
+$("cloudHost").value = localStorage.getItem("pulseHost") || location.host || "kelvin-sakib.onrender.com";
 $("cloudKey").value = localStorage.getItem("kkey") || "";
 
 function applyCloudState(st){
@@ -467,8 +463,8 @@ function connectCloud(){
       $("espLink").style.color = espOnline ? "#4ADE80" : "#F87171";
     }
     if (m.temps && !port){
-      if (m.age !== null && m.age < 5) ingestTemps(m.temps);
-      if (!port) setStatus(m.age === null ? "Cloud · no data" : m.age < 5 ? "Cloud · Live" : `Cloud · ${m.age}s old`, m.age !== null && m.age < 5 ? "ok" : "warn");
+      if (m.age !== null && m.age < 15) ingestTemps(m.temps);
+      if (!port) setStatus(m.age === null ? "Cloud · no data" : m.age < 15 ? "Cloud · Live" : `Cloud · ${m.age}s old`, m.age !== null && m.age < 15 ? "ok" : "warn");
     }
     if (m.answer) appendLog("Pulse: " + m.answer);
     if (m.log) appendLog(m.log);
@@ -478,7 +474,7 @@ $("cloudToggleBtn").onclick = () => $("cloudBar").classList.toggle("open");
 $("cloudGo").onclick = () => cloudConnected ? ws.close() : connectCloud();
 $("cloudBk").onclick = () => wsSend({ backup: true });
 
-/* ---------- Animated AI Eyes (matches ESP32 OLED) ---------- */
+/* ---------- Full-Screen Proportional OLED AI Eyes (128x64 geometry) ---------- */
 const eyeCv = $("eyes");
 let nextBlink = 0, blinkEnd = 0, blinkStart = 0, nextLook = 0, lookTX = 0, lookTY = 0, lookCX = 0, lookCY = 0;
 function currentEyeMood(){
@@ -490,26 +486,27 @@ function currentEyeMood(){
 function drawAIEyes(ts){
   const { x, w, h } = fitCanvas(eyeCv);
   x.clearRect(0, 0, w, h);
+  const sx = w / 128, sy = h / 64, sr = Math.min(sx, sy);
   const mood = currentEyeMood();
   $("eyeMood").textContent = "MOOD: " + mood.toUpperCase();
 
   if (ts > nextBlink){ blinkStart = ts; blinkEnd = ts + 170; nextBlink = ts + 2500 + Math.random() * 3000; }
-  if (ts > nextLook){ lookTX = (Math.floor(Math.random() * 3) - 1) * 10; lookTY = (Math.floor(Math.random() * 3) - 1) * 4; nextLook = ts + 3000 + Math.random() * 3500; }
-  lookCX += (lookTX - lookCX) * 0.14; lookCY += (lookTY - lookCY) * 0.14;
+  if (ts > nextLook){ lookTX = (Math.floor(Math.random() * 3) - 1) * 9; lookTY = (Math.floor(Math.random() * 3) - 1) * 3.5; nextLook = ts + 3000 + Math.random() * 3500; }
+  lookCX += (lookTX - lookCX) * 0.16; lookCY += (lookTY - lookCY) * 0.16;
   let blink = 0;
   if (ts < blinkEnd){ const f = (ts - blinkStart) / 170; blink = (f < 0.3 || f > 0.7) ? 0.55 : 1.0; }
 
-  const cxL = w * 0.31 + lookCX, cxR = w * 0.69 + lookCX, cyBase = h * 0.50 + lookCY;
-  x.fillStyle = mood === "angry" ? "#F87171" : mood === "love" ? "#FB7185" : "#67E8F9";
-  x.shadowColor = x.fillStyle; x.shadowBlur = 12;
+  const col = mood === "angry" ? "#F87171" : mood === "love" ? "#FB7185" : "#38BDF8";
+  x.fillStyle = col; x.shadowColor = col; x.shadowBlur = 10;
 
   if (mood === "love"){
-    const s = 14 + 2 * Math.sin(ts * 0.008);
-    for (const cx of [cxL, cxR]){
+    const s = (12 + 1.5 * Math.sin(ts * 0.01)) * sy;
+    for (const baseX of [33, 95]){
+      const cx = (baseX + lookCX) * sx, cy = (31 + lookCY) * sy;
       x.beginPath();
-      x.moveTo(cx, cyBase + s * 0.9);
-      x.bezierCurveTo(cx - s * 1.4, cyBase - s * 0.2, cx - s * 0.7, cyBase - s * 1.2, cx, cyBase - s * 0.35);
-      x.bezierCurveTo(cx + s * 0.7, cyBase - s * 1.2, cx + s * 1.4, cyBase - s * 0.2, cx, cyBase + s * 0.9);
+      x.moveTo(cx, cy + s * 1.1);
+      x.bezierCurveTo(cx - s * 1.6, cy - s * 0.1, cx - s * 0.8, cy - s * 1.3, cx, cy - s * 0.35);
+      x.bezierCurveTo(cx + s * 0.8, cy - s * 1.3, cx + s * 1.6, cy - s * 0.1, cx, cy + s * 1.1);
       x.fill();
     }
     requestAnimationFrame(drawAIEyes);
@@ -517,45 +514,52 @@ function drawAIEyes(ts){
   }
 
   for (let side = 0; side < 2; side++){
-    const cx = side === 0 ? cxL : cxR;
-    let ew = 54, eh = 56, er = 16, slant = 0, lidTop = 0, cheek = false, cy = cyBase;
-    if (mood === "happy"){ eh = 50; cheek = true; cy += 10; }
-    else if (mood === "excited"){ if (side === 0){ ew = 58; eh = 62; } else { eh = 50; cheek = true; cy += 10; } }
-    else if (mood === "sad"){ ew = 50; eh = 46; slant = -16; cy += 5; }
-    else if (mood === "sleepy"){ eh = 44; lidTop = 0.55; }
-    else if (mood === "surprised"){ ew = 44; eh = 66; er = 22; }
-    else if (mood === "angry"){ eh = 48; slant = 20; cy += 3; }
+    let ew = 48, eh = 50, er = 14, cx0 = side === 0 ? 33 : 95, cy0 = 32, slant = 0, lidTop = 0, cheek = 0;
+    if (mood === "happy"){ eh = 46; cheek = 30; cy0 = 42; }
+    else if (mood === "excited"){ if (side === 0){ ew = 52; eh = 56; } else { eh = 46; cheek = 30; cy0 = 42; } }
+    else if (mood === "sad"){ ew = 46; eh = 42; slant = -18; cy0 = 37; }
+    else if (mood === "sleepy"){ eh = 40; lidTop = 0.55; cy0 = 30; }
+    else if (mood === "surprised"){ ew = 38; eh = 58; er = 18; cx0 = side === 0 ? 29 : 99; }
+    else if (mood === "angry"){ eh = 44; slant = 22; cy0 = 34; }
 
-    const closing = blink > 0.01 && !cheek && lidTop < 0.4;
-    const drawH = closing ? Math.max(4, eh * (1 - blink)) : eh;
-    const x0 = cx - ew / 2, y0 = cy - drawH / 2;
+    const pw = ew * sx, phBase = eh * sy;
+    const closing = blink > 0.01 && cheek < 8 && lidTop < 0.4;
+    const ph = closing ? Math.max(3, phBase * (1 - blink)) : phBase;
+    const cx = (cx0 + lookCX) * sx, cy = (cy0 + lookCY) * sy;
+    const x0 = cx - pw / 2, y0 = cy - ph / 2;
+    const pr = Math.min(er * sr, (ph - 1) / 2, (pw - 1) / 2);
 
     x.save();
-    x.beginPath(); x.roundRect(x0, y0, ew, drawH, Math.min(er, drawH / 2)); x.clip();
-    x.fillRect(x0, y0, ew, drawH);
-    x.shadowBlur = 0; x.fillStyle = "#040812";
+    x.beginPath(); x.roundRect(x0, y0, pw, ph, Math.max(2, pr)); x.clip();
+    x.fillRect(x0, y0, pw, ph);
+    x.shadowBlur = 0; x.fillStyle = "#020611";
     if (!closing){
-      if (lidTop > 0) x.fillRect(x0, y0, ew, drawH * lidTop);
-      if (Math.abs(slant) > 1){
-        const cutLeft = (side === 0 && slant < 0) || (side === 1 && slant > 0);
+      if (lidTop > 0.01) x.fillRect(x0, y0, pw, ph * lidTop);
+      const sCut = Math.abs(slant) * sy;
+      if (sCut > 1){
+        const cutInner = slant > 0;
+        const cutLeft = (side === 0 && !cutInner) || (side === 1 && cutInner);
         x.beginPath();
-        if (cutLeft){ x.moveTo(x0, y0); x.lineTo(x0 + ew, y0); x.lineTo(x0, y0 + Math.abs(slant)); }
-        else { x.moveTo(x0 + ew, y0); x.lineTo(x0, y0); x.lineTo(x0 + ew, y0 + Math.abs(slant)); }
+        if (cutLeft){ x.moveTo(x0 - 1, y0 - 1); x.lineTo(x0 + pw + 1, y0 - 1); x.lineTo(x0 - 1, y0 + sCut); }
+        else { x.moveTo(x0 + pw + 1, y0 - 1); x.lineTo(x0 - 1, y0 - 1); x.lineTo(x0 + pw + 1, y0 + sCut); }
         x.closePath(); x.fill();
       }
-      if (cheek){
-        x.beginPath(); x.arc(cx, y0 + drawH + 12, ew * 0.68, 0, Math.PI * 2); x.fill();
+      if (cheek > 0.5){
+        const R = pw * 0.75 + 4 * sr;
+        const topY = y0 + ph - cheek * sy;
+        x.beginPath(); x.arc(x0 + pw / 2, topY + R, R, 0, Math.PI * 2); x.fill();
       }
     }
     x.restore();
+    x.fillStyle = col;
   }
   x.shadowBlur = 0;
   if (mood === "sleepy"){
-    x.fillStyle = "#67E8F9"; x.font = "bold 12px sans-serif";
+    x.fillStyle = col; x.font = `bold ${Math.round(11 * sr)}px sans-serif`;
     const step = ((ts / 450) | 0) % 3;
-    if (step >= 0) x.fillText("z", w * 0.82, 26);
-    if (step >= 1) x.fillText("z", w * 0.86, 18);
-    if (step >= 2) x.fillText("Z", w * 0.90, 11);
+    if (step >= 0) x.fillText("z", 101 * sx, 19 * sy);
+    if (step >= 1) x.fillText("z", 108 * sx, 14 * sy);
+    if (step >= 2) x.fillText("Z", 116 * sx, 10 * sy);
   }
   requestAnimationFrame(drawAIEyes);
 }
@@ -649,18 +653,16 @@ function drawPanel(x, g, chans, r, o){
   }
   if (r.hi - r.lo < 1e-6) r.hi = r.lo + 1;
   const X = t => L + (t - tMin) / winS * pw, Y = v => T + ph - (v - r.lo) / (r.hi - r.lo) * ph;
-  const gridCol = document.body.classList.contains("light") ? "#E3E8EF" : "#1E293B";
-  const txtCol = document.body.classList.contains("light") ? "#64748B" : "#8FA3C4";
 
   x.font = "11px 'Segoe UI',system-ui,sans-serif"; x.textBaseline = "middle"; x.lineWidth = 1;
   for (const v of niceTicks(r.lo, r.hi, o.ticks)){
     const y = Math.round(Y(v)) + .5;
-    x.strokeStyle = gridCol; x.beginPath(); x.moveTo(L, y); x.lineTo(L + pw, y); x.stroke();
-    x.fillStyle = txtCol; x.textAlign = "right"; x.fillText(+v.toFixed(2), L - 8, y);
+    x.strokeStyle = "#E3E8EF"; x.beginPath(); x.moveTo(L, y); x.lineTo(L + pw, y); x.stroke();
+    x.fillStyle = "#64748B"; x.textAlign = "right"; x.fillText(+v.toFixed(2), L - 8, y);
   }
   for (const a of niceTicks(lag, lag + winS, 6)){
     const px = Math.round(L + pw - (a - lag) / winS * pw) + .5;
-    x.strokeStyle = gridCol; x.beginPath(); x.moveTo(px, T); x.lineTo(px, T + ph); x.stroke();
+    x.strokeStyle = "#EEF1F6"; x.beginPath(); x.moveTo(px, T); x.lineTo(px, T + ph); x.stroke();
   }
   if (alarm !== null && alarm >= r.lo && alarm <= r.hi){
     x.strokeStyle = "#EF4444"; x.setLineDash([6, 4]); x.beginPath(); x.moveTo(L, Y(alarm)); x.lineTo(L + pw, Y(alarm)); x.stroke(); x.setLineDash([]);
@@ -714,7 +716,7 @@ function drawMain(){
     panels.push({ g, f, ch: chans });
   }
   x.font = "11px 'Segoe UI',system-ui,sans-serif"; x.textBaseline = "middle"; x.textAlign = "center";
-  x.fillStyle = document.body.classList.contains("light") ? "#64748B" : "#8FA3C4";
+  x.fillStyle = "#64748B";
   for (const a of niceTicks(lag, lag + winS, 6)) x.fillText(fmtAgo(a), Math.round(L + pw - (a - lag) / winS * pw) + .5, T + ph + 16);
   x.save(); x.translate(12, T + ph / 2); x.rotate(-Math.PI / 2); x.fillText("°C", 0, 0); x.restore();
 
@@ -728,13 +730,13 @@ function drawMain(){
       const rowsV = panels[0].ch.map(i => [i, s.v[i]]);
       const txtOf = (i, val) => `${names[i]}   ${val === null ? "--" : val.toFixed(2) + " °C"}`;
       const bw = Math.max(128, ...rowsV.map(([i, val]) => x.measureText(txtOf(i, val)).width + 40)), bh = 24 + rowsV.length * 18, bx = px + 12 + bw < L + pw ? px + 12 : px - 12 - bw, by = T + 6;
-      x.fillStyle = "rgba(15,23,42,.92)"; x.strokeStyle = "#334155";
+      x.fillStyle = "rgba(255,255,255,.96)"; x.strokeStyle = "#E3E8EF";
       x.beginPath(); x.roundRect(bx, by, bw, bh, 8); x.fill(); x.stroke();
-      x.textAlign = "left"; x.fillStyle = "#94A3B8"; x.fillText(fmtAgo(s.t - tNow), bx + 10, by + 12);
+      x.textAlign = "left"; x.fillStyle = "#64748B"; x.fillText(fmtAgo(s.t - tNow), bx + 10, by + 12);
       rowsV.forEach(([i, val], r) => {
         const yy = by + 30 + r * 18;
         x.fillStyle = COLORS[i]; x.beginPath(); x.arc(bx + 14, yy, 4, 0, 7); x.fill();
-        x.fillStyle = "#F8FAFC"; x.fillText(txtOf(i, val), bx + 26, yy);
+        x.fillStyle = "#0F172A"; x.fillText(txtOf(i, val), bx + 26, yy);
       });
     }
   }
@@ -746,7 +748,7 @@ function drawSpark(i){
   if (pts.length < 2) return;
   let lo = Math.min(...pts), hi = Math.max(...pts); const span = Math.max(hi - lo, 1), mid = (hi + lo) / 2;
   lo = mid - span / 2; hi = mid + span / 2;
-  x.strokeStyle = visible[i] ? COLORS[i] : "#64748B"; x.lineWidth = 1.8; x.lineJoin = "round"; x.beginPath();
+  x.strokeStyle = visible[i] ? COLORS[i] : "#CBD5E1"; x.lineWidth = 1.8; x.lineJoin = "round"; x.beginPath();
   let down = false;
   tail.forEach((v, k) => {
     if (v === null){ down = false; return; }
@@ -759,7 +761,7 @@ function updateCards(){
   cardEls.forEach((c, i) => {
     const v = last[i];
     c.val.textContent = openCh[i] ? "No probe" : v === null ? "--" : v.toFixed(2) + "°";
-    c.val.style.fontSize = openCh[i] ? "15px" : ""; c.val.style.color = openCh[i] ? "#64748B" : "";
+    c.val.style.fontSize = openCh[i] ? "15px" : ""; c.val.style.color = openCh[i] ? "#94A3B8" : "";
     c.el.classList.toggle("hot", v !== null && alarm !== null && v > alarm);
     c.mm.textContent = openCh[i] ? "open / unplugged" : mins[i] === null ? "min --   max --" : `min ${mins[i].toFixed(1)}   max ${maxs[i].toFixed(1)}`;
     drawSpark(i);
@@ -771,7 +773,7 @@ function updateStatus(){
   if (!arrivals.length) return;
   if (age > 2) setStatus("USB · No data", "warn");
   else if (arrivals.length > 2){
-    const hz = (arrivals.length - 1) / Math.max(arrivals[arrivals.length - 1] - arrivals[0], 1e-6);
+    const hz = (arrivals.length - 1) / Math.max(arrivals.length - 1 ? arrivals[arrivals.length - 1] - arrivals[0] : 1, 1e-6);
     setStatus(`USB · ${hz.toFixed(1)} Hz`, "ok");
   }
 }
@@ -790,7 +792,14 @@ function frame(ts){
 new ResizeObserver(() => { dirty = true; }).observe(plot);
 let drag = null;
 const curEnd = () => follow ? samples[samples.length - 1].t : Math.min(viewEnd, samples[samples.length - 1].t);
-plot.addEventListener("pointerdown", e => { if (!samples.length || e.button > 0) return; try { plot.setPointerCapture(e.pointerId); } catch(_){} drag = { x: e.clientX, end: curEnd(), moved: false }; });
+function setGraphActive(on){ graphActive = on; $("graphBox").classList.toggle("active", on); }
+document.addEventListener("pointerdown", e => { if (!plot.contains(e.target)) setGraphActive(false); });
+plot.addEventListener("pointerdown", e => {
+  setGraphActive(true);
+  if (!samples.length || e.button > 0) return;
+  try { plot.setPointerCapture(e.pointerId); } catch(_){}
+  drag = { x: e.clientX, end: curEnd(), moved: false };
+});
 plot.addEventListener("pointermove", e => {
   const r = plot.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; dirty = true;
   if (!drag) return;
@@ -804,7 +813,8 @@ const endDrag = () => { drag = null; plot.classList.remove("grabbing"); };
 plot.addEventListener("pointerup", endDrag); plot.addEventListener("pointercancel", endDrag);
 plot.addEventListener("dblclick", () => setFollow(true));
 plot.addEventListener("wheel", e => {
-  if (!samples.length) return; e.preventDefault();
+  if (!graphActive || !samples.length) return;
+  e.preventDefault();
   const r = plot.getBoundingClientRect(), pw = Math.max(1, r.width - PAD_L - PAD_R);
   const fx = Math.min(1, Math.max(0, (e.clientX - r.left - PAD_L) / pw)), lastT = samples[samples.length - 1].t;
   const newWin = Math.min(3600, Math.max(2, winS * Math.exp(e.deltaY * 0.0015)));
@@ -817,7 +827,6 @@ plot.addEventListener("pointerleave", () => { hover = null; dirty = true; });
 /* ---------- controls ---------- */
 $("connectBtn").onclick = () => port ? disconnectUSB() : connectUSB();
 $("setBtn").onclick = () => { const o = $("settings").classList.toggle("open"); $("setBtn").classList.toggle("on", o); $("setBtn").setAttribute("aria-expanded", o); };
-$("themeBtn").onclick = () => { const l = document.body.classList.toggle("light"); $("themeBtn").textContent = l ? "🌙 Dark" : "☀ Light"; dirty = true; };
 $("tcApply").onclick = () => { tcCeil = CEIL[$("tcType").value]; if (port) sendUSB($("tcType").value); if (cloudOk()) wsSend({ cmd: "set_type " + $("tcType").value }); dirty = true; };
 $("filtApply").onclick = () => { if (port) sendUSB($("filt").value); };
 $("mapApply").onclick = () => {
