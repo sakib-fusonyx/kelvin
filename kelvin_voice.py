@@ -3,7 +3,7 @@ PULSE voice server. Keep it in the same folder as kelvin_brain.py.
   pip install -r requirements.txt
   python kelvin_voice.py            (or: python kelvin_voice.py COM9)
 """
-import asyncio, io, os, re, sys, threading, wave
+import asyncio, io, os, re, sys, threading, time, wave
 import av
 import edge_tts
 import numpy as np
@@ -12,7 +12,7 @@ import websockets
 from scipy.signal import butter, sosfilt
 import kelvin_brain as k
 
-VOICE_LEVEL = 12000       # louder: 14000, crackly: 9000
+VOICE_LEVEL = 13500       # full clean signal; ESP32 applies perceptual 0..100% volume
 TTS_VOICE = os.environ.get("TTS_VOICE", "en-US-AriaNeural")
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
 _groq_stt_cache = None
@@ -127,22 +127,29 @@ async def reply(ws, pcm, client, model, notify=None):
             await notify({"log": msg})
 
     try:
+        t0 = time.monotonic()
         if len(pcm) < 16000:                       # under half a second
             await log_ui("[Voice: clip too short — hold longer]")
             return
         heard = await asyncio.to_thread(transcribe, pcm)
+        t1 = time.monotonic()
         print("\nYou said:", heard, flush=True)
         if not heard:
             await log_ui("[Voice: could not hear any speech]")
             return
         await log_ui(f"You (voice): {heard}")
         answer = await asyncio.to_thread(k.ask, client, model, heard) or ""
+        t2 = time.monotonic()
         tag = re.search(r"\[(\w+)\]", answer)
         text = re.sub(r"\[\w+\]", "", answer).strip()
         print("Pulse:", text, flush=True)
         await log_ui(f"Pulse (voice): {text}")
         await ws.send("emo " + (tag.group(1).lower() if tag else "neutral"))
         await send_speech(ws, text)
+        t3 = time.monotonic()
+        timing = f"[Timing] stt={t1-t0:.2f}s llm={t2-t1:.2f}s tts={t3-t2:.2f}s total={t3-t0:.2f}s"
+        print(timing, flush=True)
+        await log_ui(timing)
     except Exception as e:
         print("Voice error:", e, flush=True)
         await log_ui(f"Voice error: {e}")

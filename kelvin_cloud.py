@@ -1,5 +1,5 @@
 """
-PULSE in the cloud: device voice + data, and full two-way UI control/sync.
+PULSE in the cloud: device voice + data, and full PULSE Studio web UI.
 Environment variables: KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN,
   plus GEMINI_API_KEY and/or OPENROUTER_API_KEY
 Optional: GROQ_API_KEY (Whisper STT), TTS_VOICE (default voice)
@@ -26,48 +26,17 @@ VOICES = [
     ("en-GB-RyanNeural", "Ryan (UK Male)"),
 ]
 
-PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pulse</title>
-<style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:520px;margin:auto;padding:16px}
-input,button,select{font:inherit;padding:8px}input[type=range],#q,#voice{width:100%;box-sizing:border-box}pre{white-space:pre-wrap}</style>
-<h2>Pulse</h2>
-<p><input id="key" type="password" placeholder="Access key"> <button id="go">Connect</button> <span id="st"></span></p>
-<p><button id="bk">Download backup</button></p>
-<p>AI voice:<br><select id="voice">""" + "".join(
-    f'<option value="{vid}">{label}</option>' for vid, label in VOICES
-) + """</select></p>
-<p>AI voice volume: <b id="vn">-</b>%<br><input id="vol" type="range" min="0" max="100"></p>
-<pre id="temps"></pre><pre id="log"></pre>
-<input id="q" placeholder="Ask Pulse and press Enter">
-<script>
-const $=id=>document.getElementById(id);let ws;
-$("key").value=localStorage.getItem("kkey")||"";
-function connect(){ws&&ws.close();localStorage.setItem("kkey",$("key").value);
- ws=new WebSocket((location.protocol=="https:"?"wss://":"ws://")+location.host+"/ui?key="+encodeURIComponent($("key").value));
- ws.onopen=()=>$("st").textContent="connected";ws.onclose=()=>$("st").textContent="not connected";
- ws.onmessage=e=>{const m=JSON.parse(e.data);
-  if(m.backup){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(m.backup)],{type:"application/json"}));a.download="pulse-backup-"+new Date().toISOString().slice(0,10)+".json";a.click()}
-  if("volume" in m){$("vol").value=m.volume;$("vn").textContent=m.volume}
-  if(m.voice)$("voice").value=m.voice;
-  if(m.temps)$("temps").textContent=m.temps.map((t,i)=>"T"+(i+1)+": "+(t==null?"--":t.toFixed(1)+" C")).join("\\n")+"\\nData age: "+(m.age==null?"none yet":m.age+" s");
-  if(m.answer)$("log").textContent+="Pulse: "+m.answer+"\\n";
-  if(m.log)$("log").textContent+=m.log+"\\n"}}
-$("go").onclick=connect;
-$("bk").onclick=()=>ws&&ws.send(JSON.stringify({backup:true}));
-$("voice").onchange=()=>ws&&ws.send(JSON.stringify({voice:$("voice").value}));
-$("vol").oninput=()=>$("vn").textContent=$("vol").value;
-$("vol").onchange=()=>ws&&ws.send(JSON.stringify({volume:+$("vol").value}));
-$("q").onkeydown=e=>{if(e.key=="Enter"&&ws&&$("q").value){ws.send(JSON.stringify({ask:$("q").value}));$("log").textContent+="You: "+$("q").value+"\\n";$("q").value=""}};
-if($("key").value)connect();
-</script>"""
-
+HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pulse_studio.html")
 writer = ThreadPoolExecutor(max_workers=1)        # database writes, in order, off the main loop
 
 
+def load_page():
+    with open(HTML_PATH, "r", encoding="utf-8") as f:
+        return f.read()
+
+
 def set_volume(percent):
-    percent = max(0, min(100, int(percent)))
-    v.VOICE_LEVEL = percent * 180                  # 65 % is about the old loudness
-    return percent
+    return max(0, min(100, int(percent)))
 
 
 def set_voice(voice_id):
@@ -167,9 +136,16 @@ async def main():
                 state["muted"] = text.strip().endswith("1")
             elif text.startswith("emo "):
                 state["emo"] = text.split()[1].strip()
+            elif text.startswith("vol "):
+                try:
+                    state["volume"] = set_volume(int(float(text.split()[1])))
+                    k.run("INSERT OR REPLACE INTO settings VALUES('volume',?)", (str(state["volume"]),))
+                except Exception:
+                    pass
             asyncio.run_coroutine_threadsafe(ws.send(text), loop).result(5)
 
         k.send_command = send
+        await ws.send(f"vol {state['volume']}")
         await notify_ui({"state": snapshot()})
 
         def start(job):
@@ -246,6 +222,8 @@ async def main():
                     state["volume"] = set_volume(data["volume"])
                     await asyncio.to_thread(
                         k.run, "INSERT OR REPLACE INTO settings VALUES('volume',?)", (str(state["volume"]),))
+                    if k.send_command:
+                        await asyncio.to_thread(k.send_command, f"vol {state['volume']}")
                     await notify_ui({"state": snapshot()})
                 if "voice" in data:
                     state["voice"] = set_voice(data["voice"])
@@ -289,7 +267,7 @@ async def main():
     def web(connection, request):
         if request.headers.get("Upgrade", "").lower() == "websocket":
             return None
-        response = connection.respond(200, PAGE)
+        response = connection.respond(200, load_page())
         del response.headers["Content-Type"]
         response.headers["Content-Type"] = "text/html; charset=utf-8"
         return response
