@@ -1,11 +1,25 @@
 """
-PULSE brain - AI assistant for the 6-channel thermocouple logger.
+PULSE brain - AI assistant + Gmail alert engine for the 6-channel thermocouple logger.
 
   pip install -r requirements.txt
   set GEMINI_API_KEY=your_key        (or OPENROUTER_API_KEY)
   python kelvin_brain.py             (or: python kelvin_brain.py COM9)
 """
-import json, math, os, re, sqlite3, sys, threading, time
+from collections import deque
+from email.message import EmailMessage
+import html as html_lib
+import json
+import math
+import os
+import re
+import smtplib
+import sqlite3
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kelvin.db")
 MODEL = "nvidia/nemotron-3.5-lightning:free"
@@ -14,14 +28,18 @@ GROQ_LLM_MODEL = os.environ.get("GROQ_LLM_MODEL", "llama-3.1-8b-instant")
 TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
 SPEECH_MODEL = "edge-tts"
 FAST_CHANGE_C_PER_MIN = 10.0      # flag a channel changing faster than this
+PUBLIC_URL = os.environ.get("PULSE_PUBLIC_URL", "https://kelvin-sakib.onrender.com").rstrip("/")
 
-SYSTEM = """You are Pulse, the witty, helpful AI assistant of an ESP32 6-channel thermocouple logger (T1..T6, deg C) with OLED eyes, Red/Green LEDs, and a speaker siren.
+SYSTEM = """You are Pulse, the witty, helpful AI assistant of an ESP32 6-channel thermocouple logger (T1..T6, deg C) with OLED eyes, Red/Green LEDs, speaker siren, and Gmail mobile alerts.
 Live readings (and any custom channel names) are shown below. For peaks, history, averages, comparisons, faults or abnormalities, call a tool first.
-You have full hardware control: LEDs, party light show, speaker emergency siren (on-off-on-off), mute/unmute, alarm limit, OLED screen/banner/mood, thermocouple type, channel naming, and Wi-Fi credentials.
+You have full hardware and notification control: LEDs, party light show, speaker emergency siren (on-off-on-off), speaker volume (0..100%), mute/unmute, alarm limit, OLED screen/banner/mood, thermocouple type, channel naming, Wi-Fi credentials, and Gmail mobile alert emails.
 If the user spells out a Wi-Fi name or password letter-by-letter, assemble it cleanly without spaces before calling set_wifi.
+When setting or emailing alerts, always mention the custom channel name if set (e.g., Oven Top (T1)).
 Never guess a temperature. If data is old or missing, say the logger may be offline.
 You may also answer general science, engineering, or presentation questions from your own knowledge.
 Keep answers short and clear."""
+
+CH_COLORS = ["#2563EB", "#EF4444", "#10B981", "#F59E0B", "#8B5CF6", "#0891B2"]
 
 lock = threading.Lock()
 TURSO_URL = os.environ.get("TURSO_DATABASE_URL")      # set in the cloud; empty = local file
@@ -50,10 +68,17 @@ def connect():
 
 db = connect()
 
-latest = {"ts": 0.0, "temps": [None] * 6, "alarm": None}
+latest = {"ts": 0.0, "temps": [None] * 6, "alarm": None, "faults": [None] * 6}
 bucket = {"sec": None, "vals": [[] for _ in range(6)]}
+_hist = [deque(maxlen=120) for _ in range(6)]        # ~60s rolling samples for rapid spike detection
+_active_seen = set()                                  # channels seen with valid probes since boot
+_hot_voice = set()                                    # over-limit voice alert hysteresis
+_hot_email = set()                                    # channels for which an over-limit email was sent
+_email_sent_at = {}                                   # (kind, idx) -> last sent ts
+_email_hour_log = deque(maxlen=30)                    # global hourly spam guard
 _cached_models = {}
 _clients = {}
+email_notify_callback = None                          # optional callable(msg) set by kelvin_cloud.py
 
 
 def _get_client(key_name, base_url):
@@ -85,53 +110,614 @@ def run(sql, args=()):
                 db = connect()                      # cloud connection went stale
 
 
+def _setting(name, default=None):
+    rows = run("SELECT value FROM settings WHERE name=?", (name,))
+    return rows[0][0] if rows else default
+
+
 _notes_cache = [{"id": i, "text": x} for i, x in run("SELECT id, text FROM notes")]
 _chat_cache = list(run("SELECT role, content FROM chat ORDER BY ts DESC, rowid DESC LIMIT 10")[::-1])
 _ch_rows = run("SELECT value FROM settings WHERE name='ch_names'")
 _channel_names = json.loads(_ch_rows[0][0]) if _ch_rows else {}
 
+_email_cfg = {
+    "to": (_setting("email_to") or os.environ.get("ALERT_EMAIL") or "").strip(),
+    "on": _setting("email_on", "1") in ("1", "true", "True", "yes"),
+    "cooldown": max(15, min(3600, int(float(_setting("email_cooldown", os.environ.get("ALERT_COOLDOWN_S", "120")) or 120)))),
+}
+
 
 def _ch_label(idx):
     key = f"T{idx + 1}"
     name = _channel_names.get(key)
-    return f"{key} ({name})" if name else key
+    return f"{name} ({key})" if name else key
 
 
 def clock(ts):
     return time.strftime("%d %b %H:%M:%S", time.localtime(ts))
 
 
-def handle_line(line, now=None):
-    """One line from the logger: readings, '# event' or status text."""
+def _channel_rate(idx):
+    pts = _hist[idx]
+    if len(pts) < 6:
+        return None
+    dt = pts[-1][0] - pts[0][0]
+    if dt < 10.0:
+        return None
+    t_end = pts[-1][0]
+    t_start = pts[0][0]
+    early = [v for ts, v in pts if ts <= t_start + 4.0]
+    late = [v for ts, v in pts if ts >= t_end - 4.0]
+    if not early or not late:
+        return None
+    mid_dt = (t_end - 2.0) - (t_start + 2.0)
+    if mid_dt < 6.0:
+        return None
+    delta = (sum(late) / len(late)) - (sum(early) / len(early))
+    if abs(delta) < 3.0:
+        return None
+    return delta * 60.0 / mid_dt
+
+
+def reset_session_alerts():
+    _active_seen.clear()
+    _hot_voice.clear()
+    latest["faults"] = [None] * 6
+    for h in _hist:
+        h.clear()
+
+
+def parse_and_detect(line, now=None):
+    """Fast in-memory parse + abnormality detection (safe on event loop; no DB writes)."""
     now = now or time.time()
-    line = line.strip()
-    if line.startswith("#"):
-        run("INSERT INTO events VALUES(?,?)", (now, line[1:].strip()))
-        return
-    m = re.search(r"alarm ([\d.]+) C", line)
+    s = line.strip()
+    if s.startswith("#"):
+        ev_text = s[1:].strip()
+        m = re.match(r"T(\d)\s+(no probe|FAULT|BOARD ERROR|OK)", ev_text)
+        voice = None
+        incidents = []
+        if m:
+            idx = int(m[1]) - 1
+            kind = m[2]
+            lbl = _ch_label(idx)
+            prev = latest["faults"][idx]
+            if kind == "OK":
+                latest["faults"][idx] = None
+            elif kind == "no probe":
+                latest["faults"][idx] = "no probe"
+                if idx in _active_seen and prev != "no probe":
+                    voice = f"Warning. {lbl} was unplugged."
+                    incidents.append({
+                        "key": ("unplug", idx),
+                        "kind": "UNPLUGGED",
+                        "severity": "WARNING",
+                        "idx": idx,
+                        "label": lbl,
+                        "value": None,
+                        "rate": None,
+                        "title": f"{lbl} was unplugged / open circuit",
+                        "detail": "Probe signal dropped after active readings were present. Check K-type plug or wire weld.",
+                    })
+            else:
+                latest["faults"][idx] = kind
+                what = "has a fault" if kind == "FAULT" else "has a board error"
+                voice = f"Warning. {lbl} {what}."
+                if prev != kind:
+                    incidents.append({
+                        "key": ("fault", idx),
+                        "kind": kind.replace(" ", "_"),
+                        "severity": "CRITICAL",
+                        "idx": idx,
+                        "label": lbl,
+                        "value": None,
+                        "rate": None,
+                        "title": f"{lbl} {what}",
+                        "detail": "MAX31856 reported hardware/SPI fault. Inspect thermocouple polarity, grounding, and CS wiring.",
+                    })
+        return ("event", ev_text), voice, incidents
+
+    m = re.search(r"alarm ([\d.]+) C", s)
     if m:
         latest["alarm"] = float(m.group(1))
-        return
-    parts = line.split(",")
+        return ("alarm", latest["alarm"]), None, []
+
+    parts = s.split(",")
     if len(parts) != 6:
-        return
+        return None, None, []
     try:
         temps = [float(p) for p in parts]
     except ValueError:
-        return
+        return None, None, []
     temps = [None if math.isnan(t) else t for t in temps]
     latest.update(ts=now, temps=temps)
+
+    limit = latest["alarm"]
+    new_hot_voice = []
+    incidents = []
+    for i, t in enumerate(temps):
+        if t is None:
+            _hot_voice.discard(i)
+            _hist[i].clear()
+            continue
+        _active_seen.add(i)
+        latest["faults"][i] = None
+        _hist[i].append((now, t))
+        lbl = _ch_label(i)
+        rate = _channel_rate(i)
+
+        if limit is not None:
+            if t > limit:
+                if i not in _hot_voice:
+                    _hot_voice.add(i)
+                    new_hot_voice.append(f"{lbl} is at {t:.0f} degrees")
+                if i not in _hot_email:
+                    _hot_email.add(i)
+                    sev = "CRITICAL" if t >= limit + 15.0 else "WARNING"
+                    incidents.append({
+                        "key": ("high", i),
+                        "kind": "HIGH_TEMP",
+                        "severity": sev,
+                        "idx": i,
+                        "label": lbl,
+                        "value": t,
+                        "rate": rate,
+                        "title": f"{lbl} reached {t:.1f}°C (limit {limit:.1f}°C)",
+                        "detail": f"Exceeded alarm threshold by +{t - limit:.1f}°C.",
+                    })
+            elif t < limit - 2.0:
+                _hot_voice.discard(i)
+                if i in _hot_email and t < limit - 3.0:
+                    _hot_email.discard(i)
+                    incidents.append({
+                        "key": ("recover", i),
+                        "kind": "RECOVERY",
+                        "severity": "RECOVERY",
+                        "idx": i,
+                        "label": lbl,
+                        "value": t,
+                        "rate": rate,
+                        "title": f"{lbl} cooled back to safe range ({t:.1f}°C)",
+                        "detail": f"Temperature dropped safely below the {limit:.1f}°C limit.",
+                    })
+
+        if rate is not None and abs(rate) >= FAST_CHANGE_C_PER_MIN:
+            direction = "Thermal runaway spike" if rate > 0 else "Sudden thermal drop"
+            sev = "CRITICAL" if rate >= 15.0 else "WARNING"
+            incidents.append({
+                "key": ("spike", i),
+                "kind": "RAPID_SPIKE",
+                "severity": sev,
+                "idx": i,
+                "label": lbl,
+                "value": t,
+                "rate": rate,
+                "title": f"{direction} on {lbl}: {rate:+.1f}°C/min (now {t:.1f}°C)",
+                "detail": f"Rapid temperature change exceeds ±{FAST_CHANGE_C_PER_MIN:.0f}°C/min threshold.",
+            })
+
+    voice = f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}." if new_hot_voice else None
+    return ("temps", temps), voice, incidents
+
+
+def persist_parsed(parsed, now=None):
+    """Persist parsed event or 10-second sample bucket to SQLite/Turso."""
+    if not parsed:
+        return
+    now = now or time.time()
+    kind, payload = parsed
+    if kind == "event":
+        run("INSERT INTO events VALUES(?,?)", (now, payload))
+        return
+    if kind != "temps":
+        return
     sec = int(now) // BUCKET_S * BUCKET_S
-    if bucket["sec"] is not None and sec != bucket["sec"]:   # save one row per channel per bucket
+    if bucket["sec"] is not None and sec != bucket["sec"]:
         for i, v in enumerate(bucket["vals"]):
             if v:
                 run("INSERT INTO samples VALUES(?,?,?,?,?)",
                     (bucket["sec"], i + 1, sum(v) / len(v), min(v), max(v)))
         bucket["vals"] = [[] for _ in range(6)]
     bucket["sec"] = sec
-    for i, t in enumerate(temps):
+    for i, t in enumerate(payload):
         if t is not None:
             bucket["vals"][i].append(t)
+
+
+def handle_line(line, now=None):
+    """One line from the logger: parse + detect + persist (also used by local USB CLI)."""
+    now = now or time.time()
+    parsed, _, incidents = parse_and_detect(line, now=now)
+    persist_parsed(parsed, now=now)
+    if incidents:
+        dispatch_incidents_async(incidents)
+
+
+# ---------------------------------------------------------------- Gmail / Email Engine
+def email_transport():
+    if os.environ.get("GMAIL_WEBHOOK_URL"):
+        return "webhook"
+    if os.environ.get("RESEND_API_KEY"):
+        return "resend"
+    if os.environ.get("GMAIL_USER") and os.environ.get("GMAIL_APP_PASSWORD"):
+        return "smtp"
+    return ""
+
+
+def email_status():
+    return {
+        "email_to": _email_cfg["to"],
+        "email_on": _email_cfg["on"],
+        "email_cooldown": _email_cfg["cooldown"],
+        "email_transport": email_transport(),
+    }
+
+
+def configure_email(enabled=None, email=None, cooldown=None):
+    if email is not None:
+        clean = str(email).strip()[:120]
+        if clean and "@" not in clean:
+            return "failed: invalid email address"
+        _email_cfg["to"] = clean
+        run("INSERT OR REPLACE INTO settings VALUES('email_to',?)", (clean,))
+    if enabled is not None:
+        on = enabled in (True, "true", "True", "1", 1, "on")
+        _email_cfg["on"] = on
+        run("INSERT OR REPLACE INTO settings VALUES('email_on',?)", ("1" if on else "0",))
+    if cooldown is not None:
+        cd = max(15, min(3600, int(float(cooldown))))
+        _email_cfg["cooldown"] = cd
+        run("INSERT OR REPLACE INTO settings VALUES('email_cooldown',?)", (str(cd),))
+    return f"saved (to={_email_cfg['to'] or 'unset'}, auto={'ON' if _email_cfg['on'] else 'OFF'}, cooldown={_email_cfg['cooldown']}s)"
+
+
+def _emit_log(msg):
+    print(msg, flush=True)
+    if email_notify_callback:
+        try:
+            email_notify_callback(msg)
+        except Exception:
+            pass
+
+
+def _quick_ai_insight(headline, stats_map):
+    """Best-effort 1-2 sentence AI root-cause note with fast timeout fallback."""
+    snapshot_txt = "; ".join(
+        f"{_ch_label(i)}={'--' if t is None else f'{t:.1f}C'}"
+        for i, t in enumerate(latest["temps"])
+    )
+    prompt = (
+        f"In at most 2 concise sentences for a mobile phone alert email, summarize what happened and what to check.\n"
+        f"Alert: {headline}\nAlarm limit: {latest['alarm']} C\nAll channels: {snapshot_txt}\n10m stats: {json.dumps(stats_map)}"
+    )
+    for key_name, base_url, model_id in (
+        ("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai/", GEMINI_MODEL),
+        ("GROQ_API_KEY", "https://api.groq.com/openai/v1", GROQ_LLM_MODEL),
+    ):
+        c = _get_client(key_name, base_url)
+        if not c:
+            continue
+        try:
+            extra = {"reasoning_effort": "minimal"} if key_name == "GEMINI_API_KEY" else {}
+            r = c.chat.completions.create(
+                model=model_id,
+                messages=[{"role": "user", "content": prompt}],
+                timeout=4.0,
+                **extra,
+            )
+            txt = (r.choices[0].message.content or "").strip()
+            if txt:
+                return txt
+        except Exception:
+            pass
+    return "Automatic telemetry alert from your ESP32 PULSE logger. Inspect heater load, thermocouple contact, and Studio live graph."
+
+
+def _recent_channel_stats():
+    since = time.time() - 600
+    out = {}
+    try:
+        for ch, lo, hi, avg in run(
+            "SELECT ch, MIN(lo), MAX(hi), AVG(avg) FROM samples WHERE ts>=? GROUP BY ch", (since,)
+        ):
+            out[ch - 1] = {"min": round(lo, 1), "max": round(hi, 1), "avg": round(avg, 1)}
+    except Exception:
+        pass
+    return out
+
+
+def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_note="", custom_note=""):
+    now_str = clock(time.time())
+    limit = latest["alarm"]
+    temps = latest["temps"]
+    faults = latest["faults"]
+    stats_map = _recent_channel_stats()
+    palette = {
+        "CRITICAL": ("#DC2626", "#FEF2F2", "#991B1B", "CRITICAL ALERT"),
+        "WARNING": ("#D97706", "#FFFBEB", "#92400E", "WARNING"),
+        "RECOVERY": ("#16A34A", "#F0FDF4", "#166534", "RECOVERED"),
+        "INFO": ("#2563EB", "#EFF6FF", "#1E40AF", "LIVE REPORT"),
+    }
+    accent, tint_bg, tint_fg, badge = palette.get(severity, palette["INFO"])
+
+    if not ai_note:
+        ai_note = _quick_ai_insight(headline, {k: v for k, v in stats_map.items()})
+
+    hero_html = ""
+    if focus_idx is not None:
+        lbl = html_lib.escape(_ch_label(focus_idx))
+        val = temps[focus_idx]
+        rate = _channel_rate(focus_idx)
+        dot_c = CH_COLORS[focus_idx]
+        val_txt = f"{val:.2f} °C" if val is not None else (faults[focus_idx] or "No probe")
+        sub_bits = []
+        if limit is not None and val is not None:
+            diff = val - limit
+            sub_bits.append(f"Limit: <b>{limit:.1f}°C</b> ({diff:+.1f}°C)")
+        if rate is not None:
+            sub_bits.append(f"Rate: <b>{rate:+.1f}°C/min</b>")
+        pct = 0
+        if val is not None and limit and limit > 0:
+            pct = max(4, min(100, int(round((val / (limit * 1.3)) * 100))))
+        bar_html = (
+            f'<div style="background:#E2E8F0;border-radius:99px;height:8px;overflow:hidden;margin-top:10px">'
+            f'<div style="background:{accent};width:{pct}%;height:8px;border-radius:99px"></div></div>'
+        ) if val is not None else ""
+        hero_html = f"""
+        <div style="background:{tint_bg};border:1px solid {accent}33;border-left:5px solid {accent};border-radius:12px;padding:14px 16px;margin:14px 0">
+          <div style="font-size:12px;font-weight:700;color:{tint_fg};letter-spacing:.03em">
+            <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{dot_c};margin-right:6px"></span>{lbl}
+          </div>
+          <div style="font-size:28px;font-weight:800;color:#0F172A;margin:4px 0 2px;font-variant-numeric:tabular-nums">{html_lib.escape(val_txt)}</div>
+          <div style="font-size:12.5px;color:#475569">{" &nbsp;·&nbsp; ".join(sub_bits) or html_lib.escape(headline)}</div>
+          {bar_html}
+        </div>"""
+
+    ch_rows_html = []
+    plain_lines = [f"{headline} ({now_str})", f"Limit: {limit} C" if limit is not None else "Limit: unset", ""]
+    if custom_note:
+        plain_lines.append(f"Note: {custom_note}")
+    plain_lines.append(f"AI Summary: {ai_note}")
+    plain_lines.append("")
+    plain_lines.append("Channels:")
+    for i in range(6):
+        lbl = _ch_label(i)
+        t = temps[i]
+        flt = faults[i]
+        rate = _channel_rate(i)
+        st = stats_map.get(i)
+        mm_txt = f"{st['min']}° / {st['max']}°" if st else "--"
+        if flt:
+            status_txt, s_bg, s_fg = flt.upper(), "#FEE2E2", "#991B1B"
+            t_txt = "--"
+        elif t is None:
+            status_txt, s_bg, s_fg = "OPEN", "#F1F5F9", "#64748B"
+            t_txt = "--"
+        elif limit is not None and t > limit:
+            status_txt, s_bg, s_fg = "ALARM", "#FEE2E2", "#991B1B"
+            t_txt = f"{t:.2f}°C"
+        elif rate is not None and abs(rate) >= FAST_CHANGE_C_PER_MIN:
+            status_txt, s_bg, s_fg = f"{rate:+.0f}°/m", "#FEF3C7", "#92400E"
+            t_txt = f"{t:.2f}°C"
+        else:
+            status_txt, s_bg, s_fg = "OK", "#DCFCE7", "#166534"
+            t_txt = f"{t:.2f}°C"
+
+        row_bg = "#FFF7ED" if focus_idx == i else "#FFFFFF"
+        plain_lines.append(f"- {lbl}: {t_txt} [{status_txt}] (10m: {mm_txt})")
+        ch_rows_html.append(f"""
+        <tr style="background:{row_bg};border-bottom:1px solid #E2E8F0">
+          <td style="padding:9px 8px;font-weight:600;color:#0F172A;font-size:13px">
+            <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:{CH_COLORS[i]};margin-right:6px"></span>{html_lib.escape(lbl)}
+          </td>
+          <td style="padding:9px 6px;font-weight:700;color:#0F172A;font-size:13.5px;text-align:right;font-variant-numeric:tabular-nums">{html_lib.escape(t_txt)}</td>
+          <td style="padding:9px 6px;color:#64748B;font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums">{html_lib.escape(mm_txt)}</td>
+          <td style="padding:9px 6px;text-align:right">
+            <span style="display:inline-block;padding:2px 7px;border-radius:99px;background:{s_bg};color:{s_fg};font-size:10.5px;font-weight:700">{html_lib.escape(status_txt)}</span>
+          </td>
+        </tr>""")
+
+    evs = recent_events(5)
+    ev_html = "".join(
+        f'<div style="padding:3px 0;color:#475569;font-size:11.5px;border-bottom:1px dashed #E2E8F0">{html_lib.escape(e)}</div>'
+        for e in evs
+    )
+    custom_block = (
+        f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:12.5px;color:#334155">'
+        f'<b>Note:</b> {html_lib.escape(custom_note)}</div>'
+    ) if custom_note else ""
+
+    html_body = f"""<!doctype html>
+<html><body style="margin:0;padding:14px;background:#F1F5F9;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A">
+  <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:16px;overflow:hidden">
+    <div style="background:{accent};color:#FFFFFF;padding:16px 18px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:.08em;opacity:.92">PULSE THERMOCOUPLE TELEMETRY · {html_lib.escape(badge)}</div>
+      <div style="font-size:19px;font-weight:800;margin-top:4px;line-height:1.25">{html_lib.escape(headline)}</div>
+      <div style="font-size:12px;opacity:.9;margin-top:4px">{html_lib.escape(now_str)} · Alarm Limit: {html_lib.escape(str(limit) + '°C' if limit is not None else 'Not set')}</div>
+    </div>
+    <div style="padding:16px 18px">
+      {hero_html}
+      {custom_block}
+      <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:11px 13px;margin:12px 0">
+        <div style="font-size:10.5px;font-weight:800;color:#2563EB;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Pulse AI Analysis</div>
+        <div style="font-size:13px;line-height:1.45;color:#1E293B">{html_lib.escape(ai_note)}</div>
+      </div>
+      <div style="font-size:11px;font-weight:800;color:#64748B;text-transform:uppercase;letter-spacing:.06em;margin:14px 0 6px">All 6 Channels (Live &amp; 10-Min Range)</div>
+      <table style="width:100%;border-collapse:collapse">
+        <thead>
+          <tr style="border-bottom:2px solid #CBD5E1;color:#64748B;font-size:11px;text-align:left">
+            <th style="padding:6px 8px">Channel</th>
+            <th style="padding:6px;text-align:right">Temp</th>
+            <th style="padding:6px;text-align:right">Min / Peak</th>
+            <th style="padding:6px;text-align:right">Status</th>
+          </tr>
+        </thead>
+        <tbody>{''.join(ch_rows_html)}</tbody>
+      </table>
+      <div style="font-size:11px;font-weight:800;color:#64748B;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 6px">Recent Logger Events</div>
+      <div>{ev_html}</div>
+      <div style="margin-top:18px;text-align:center">
+        <a href="{html_lib.escape(PUBLIC_URL)}" style="display:inline-block;background:#0F172A;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:13px;padding:11px 22px;border-radius:10px">Open PULSE Studio Live →</a>
+      </div>
+    </div>
+  </div>
+</body></html>"""
+
+    plain_lines += ["", "Recent events:", *evs, "", f"Live Studio: {PUBLIC_URL}"]
+    return "\n".join(plain_lines), html_body
+
+
+def _deliver_email_blocking(to_addr, subject, text_body, html_body):
+    transport = email_transport()
+    if not transport:
+        raise RuntimeError(
+            "No email sender configured on Render. Add GMAIL_WEBHOOK_URL (recommended) or RESEND_API_KEY in Render Environment."
+        )
+    if transport == "webhook":
+        url = os.environ["GMAIL_WEBHOOK_URL"].strip()
+        payload = {
+            "secret": os.environ.get("GMAIL_WEBHOOK_SECRET", ""),
+            "email": to_addr,
+            "subject": subject,
+            "text": text_body,
+            "htmlBody": html_body,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "PulseLogger/1.0"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", "ignore")
+        low = raw.lower()
+        if "servicelogin" in low or "accounts.google.com" in low or "<html" in low[:200]:
+            raise RuntimeError("Apps Script denied access — deploy Web App with 'Who has access: Anyone'")
+        try:
+            res = json.loads(raw)
+            if isinstance(res, dict) and res.get("status") == "error":
+                raise RuntimeError(res.get("message") or "Apps Script error")
+        except json.JSONDecodeError:
+            pass
+        return f"Gmail Webhook -> {to_addr}"
+
+    if transport == "resend":
+        key = os.environ["RESEND_API_KEY"].strip()
+        sender = os.environ.get("RESEND_FROM", "PULSE Logger <onboarding@resend.dev>").strip()
+        recipients = [x.strip() for x in to_addr.split(",") if x.strip()]
+        payload = {"from": sender, "to": recipients, "subject": subject, "text": text_body, "html": html_body}
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "User-Agent": "PulseLogger/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                resp.read()
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "ignore")
+            raise RuntimeError(f"Resend HTTP {e.code}: {err_body[:180]}") from e
+        return f"Resend -> {to_addr}"
+
+    user = os.environ["GMAIL_USER"].strip()
+    pw = os.environ["GMAIL_APP_PASSWORD"].strip()
+    msg = EmailMessage()
+    msg["From"] = f"PULSE Logger <{user}>"
+    msg["To"] = to_addr
+    msg["Subject"] = subject
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=12, context=ctx) as s:
+        s.login(user, pw)
+        s.send_message(msg)
+    return f"Gmail SMTP -> {to_addr}"
+
+
+def dispatch_incidents_async(incidents):
+    """Send Gmail alerts in background thread with cooldown + hourly cap."""
+    if not incidents or not _email_cfg["on"]:
+        return
+    to_addr = _email_cfg["to"]
+    if not to_addr or not email_transport():
+        return
+    now = time.time()
+    cd = _email_cfg["cooldown"]
+    while _email_hour_log and now - _email_hour_log[0] > 3600:
+        _email_hour_log.popleft()
+    if len(_email_hour_log) >= 20:
+        return
+
+    chosen = []
+    for inc in incidents:
+        key = inc["key"]
+        eff_cd = 20 if inc["kind"] == "RECOVERY" else cd
+        last_t = _email_sent_at.get(key, 0.0)
+        if now - last_t >= eff_cd:
+            _email_sent_at[key] = now
+            chosen.append(inc)
+    if not chosen:
+        return
+
+    _email_hour_log.append(now)
+    primary = chosen[0]
+    sev = primary["severity"]
+    icon = {"CRITICAL": "🚨", "WARNING": "⚠️", "RECOVERY": "✅"}.get(sev, "📊")
+    subject = f"{icon} [PULSE {sev}] {primary['title']}"
+    if len(chosen) > 1:
+        headline = f"{primary['title']} (+{len(chosen) - 1} more alert{'s' if len(chosen) > 2 else ''})"
+        note = " | ".join(inc["title"] for inc in chosen)
+    else:
+        headline = primary["title"]
+        note = primary["detail"]
+
+    def worker():
+        try:
+            text_b, html_b = build_alert_email(
+                subject, headline, severity=sev, focus_idx=primary["idx"], custom_note=note
+            )
+            via = _deliver_email_blocking(to_addr, subject, text_b, html_b)
+            _emit_log(f"[Email] Sent alert ({primary['label']}): {via}")
+        except Exception as e:
+            _emit_log(f"[Email error] {e}")
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def send_email_now(subject="", note="", include_ai_analysis=True):
+    """Immediately send a formatted live report (with any abnormalities highlighted) to Gmail."""
+    to_addr = _email_cfg["to"]
+    if not to_addr:
+        return "failed: no alert Gmail address set (give me your Gmail address or set it in Gmail Alerts)"
+    if not email_transport():
+        return "failed: configure GMAIL_WEBHOOK_URL or RESEND_API_KEY on Render first"
+
+    abn = abnormalities()
+    now_issues = abn.get("now", [])
+    has_bad = bool(now_issues and now_issues != ["nothing unusual"])
+    sev = "WARNING" if has_bad else "INFO"
+
+    focus = None
+    active = [(i, t) for i, t in enumerate(latest["temps"]) if t is not None]
+    if active:
+        focus = max(active, key=lambda x: x[1])[0]
+    if not subject:
+        if has_bad:
+            subject = f"⚠️ [PULSE ALERT] {now_issues[0]}"
+        elif focus is not None:
+            subject = f"📊 [PULSE LIVE] {_ch_label(focus)} {latest['temps'][focus]:.1f}°C"
+        else:
+            subject = "📊 [PULSE LIVE] 6-Channel Logger Status Report"
+    headline = now_issues[0] if has_bad else "Live 6-Channel Thermocouple Snapshot"
+    ai_txt = "" if include_ai_analysis else "On-demand manual snapshot from PULSE Studio."
+    text_b, html_b = build_alert_email(subject, headline, severity=sev, focus_idx=focus, ai_note=ai_txt, custom_note=note)
+    via = _deliver_email_blocking(to_addr, subject, text_b, html_b)
+    _emit_log(f"[Email] {via} — {subject}")
+    return f"email sent via {via}"
 
 
 # ---------------------------------------------------------------- tools
@@ -198,14 +784,28 @@ def abnormalities():
         found.append("No fresh data from the logger.")
     for i, t in enumerate(latest["temps"]):
         label = _ch_label(i)
+        if latest["faults"][i] and (latest["faults"][i] != "no probe" or i in _active_seen):
+            found.append(f"{label} status: {latest['faults'][i]}")
         if t is not None and latest["alarm"] is not None and t > latest["alarm"]:
-            found.append(f"{label} is above the alarm limit: {t} C")
-        rows = run("SELECT ts, avg FROM samples WHERE ch=? AND ts>=? ORDER BY ts", (i + 1, now - 60))
-        if len(rows) > 1 and rows[-1][0] - rows[0][0] >= 20:
-            rate = (rows[-1][1] - rows[0][1]) * 60 / (rows[-1][0] - rows[0][0])
-            if abs(rate) > FAST_CHANGE_C_PER_MIN:
-                found.append(f"{label} is changing fast: {rate:+.1f} C per minute")
+            found.append(f"{label} is above the alarm limit: {t:.1f} C")
+        rate = _channel_rate(i)
+        if rate is not None and abs(rate) > FAST_CHANGE_C_PER_MIN:
+            found.append(f"{label} is changing fast: {rate:+.1f} C per minute")
+        else:
+            rows = run("SELECT ts, avg FROM samples WHERE ch=? AND ts>=? ORDER BY ts", (i + 1, now - 60))
+            if len(rows) > 1 and rows[-1][0] - rows[0][0] >= 20:
+                s_rate = (rows[-1][1] - rows[0][1]) * 60 / (rows[-1][0] - rows[0][0])
+                if abs(s_rate) > FAST_CHANGE_C_PER_MIN:
+                    found.append(f"{label} is changing fast: {s_rate:+.1f} C per minute")
     return {"now": found or ["nothing unusual"], "recent_events": recent_events(8)}
+
+
+def set_email_alerts(enabled=None, email="", cooldown_seconds=0):
+    return configure_email(
+        enabled=enabled,
+        email=email if str(email).strip() else None,
+        cooldown=cooldown_seconds if cooldown_seconds and int(cooldown_seconds) > 0 else None,
+    )
 
 
 def remember(text):
@@ -245,6 +845,11 @@ def set_alarm(celsius):
 
 def set_buzzer(muted):
     return to_logger(f"set_buzzer {1 if muted in (True, 'true', 1) else 0}")
+
+
+def set_volume(percent):
+    v = max(0, min(100, int(percent)))
+    return to_logger(f"vol {v}")
 
 
 def trigger_speaker_siren(on, seconds=10):
@@ -305,6 +910,7 @@ def set_wifi(ssid, password):
 TOOLS = {
     "set_alarm": (set_alarm, "Change the logger's alarm temperature in deg C", {"celsius": "number"}),
     "set_buzzer": (set_buzzer, "Mute or unmute the logger's alarm buzzer and speaker siren", {"muted": "boolean"}),
+    "set_volume": (set_volume, "Change Pulse speaker volume from 0 to 100 percent", {"percent": "integer"}),
     "trigger_speaker_siren": (trigger_speaker_siren, "Turn ON or OFF the emergency on-off-on-off siren on the speaker",
                               {"on": "boolean", "seconds": "integer"}),
     "beep_buzzer": (beep_buzzer, "Actively beep the logger's buzzer 1 to 10 times", {"count": "integer"}),
@@ -317,6 +923,10 @@ TOOLS = {
                      {"channel": "string", "name": "string"}),
     "set_wifi": (set_wifi, "Update the ESP32 Wi-Fi network SSID and password and reconnect",
                  {"ssid": "string", "password": "string"}),
+    "set_email_alerts": (set_email_alerts, "Configure automatic Gmail mobile alert emails (enable/disable, recipient email, cooldown seconds)",
+                         {"enabled": "boolean", "email": "string", "cooldown_seconds": "integer"}),
+    "send_email_now": (send_email_now, "Immediately send a rich HTML live status and anomaly report to the saved Gmail address",
+                       {"subject": "string", "note": "string"}),
     "current_readings": (current_readings, "Live temperatures of all six channels", {}),
     "channel_comparison": (channel_comparison, "Compare active channels to find hottest, coldest, and temperature spread", {}),
     "statistics": (statistics, "Min, peak and average per channel over the last N minutes (0 = all)",
@@ -443,7 +1053,8 @@ def _live_summary():
         return "Live: no readings yet"
     age = round(time.time() - latest["ts"], 1)
     ch = ", ".join(f"{_ch_label(i)}={'--' if t is None else f'{t:.1f}C'}" for i, t in enumerate(latest["temps"]))
-    return f"Live ({age}s ago, alarm={latest['alarm']}C): {ch}"
+    mail = f"Gmail alerts: {'ON' if _email_cfg['on'] else 'OFF'} -> {_email_cfg['to'] or 'unset'} ({email_transport() or 'unconfigured'})"
+    return f"Live ({age}s ago, alarm={latest['alarm']}C): {ch}\n{mail}"
 
 
 def ask(client, model, question):
@@ -496,6 +1107,7 @@ def usb_loop(wanted):
             if port:
                 with serial.Serial(port, 115200, timeout=0.2) as s:
                     print(f"\n[logger connected on {port}]")
+                    reset_session_alerts()
                     time.sleep(8)                      # ESP32 restarts and runs its self test
                     s.write(b"I")
                     last_ping = 0

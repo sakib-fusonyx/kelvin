@@ -1,8 +1,10 @@
 """
-PULSE in the cloud: device voice + data, and full PULSE Studio web UI.
+PULSE in the cloud: device voice + data, Gmail alerts, and full PULSE Studio web UI.
 Environment variables: KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN,
   plus GEMINI_API_KEY and/or OPENROUTER_API_KEY
-Optional: GROQ_API_KEY (Whisper STT), TTS_VOICE (default voice)
+Optional: GROQ_API_KEY (Whisper STT), TTS_VOICE (default voice),
+  GMAIL_WEBHOOK_URL (+ optional GMAIL_WEBHOOK_SECRET) or RESEND_API_KEY,
+  ALERT_EMAIL, PULSE_PUBLIC_URL
 """
 import asyncio, json, os, re, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -63,27 +65,6 @@ def saved_voice():
     return set_voice(rows[0][0] if rows else default_voice)
 
 
-def find_alerts(msg, hot):
-    """Spoken warnings for one line from the logger."""
-    event = re.match(r"# T(\d) (no probe|FAULT|BOARD ERROR)", msg)
-    if event:
-        what = {"no probe": "is unplugged", "FAULT": "has a fault", "BOARD ERROR": "has a board error"}
-        return f"Warning. Channel T{event[1]} {what[event[2]]}."
-    if msg.startswith("#"):
-        return None
-    parts, limit, new = msg.split(","), k.latest["alarm"], []
-    if len(parts) != 6 or limit is None:
-        return None
-    for i, p in enumerate(parts):
-        t = float(p)                                 # "nan" compares False both ways
-        if t > limit and i not in hot:
-            hot.add(i)
-            new.append(f"T{i + 1} is at {t:.0f} degrees")
-        elif t < limit - 2 or p == "nan":
-            hot.discard(i)
-    return f"Warning. {', '.join(new)}, above the limit of {limit:.0f}." if new else None
-
-
 async def main():
     from openai import OpenAI
     if not os.environ.get("KELVIN_KEY"):
@@ -99,9 +80,10 @@ async def main():
     active_brain = k.GEMINI_MODEL if gemini_key else model
     state = {"volume": saved_volume(), "voice": saved_voice(), "muted": False, "emo": "neutral"}
     ui_clients = set()
+    main_loop = asyncio.get_running_loop()
 
     def snapshot():
-        return {
+        snap = {
             "volume": state["volume"],
             "voice": state["voice"],
             "muted": state["muted"],
@@ -111,6 +93,8 @@ async def main():
             "notes": k.list_notes(),
             "device": k.send_command is not None,
         }
+        snap.update(k.email_status())
+        return snap
 
     async def notify_ui(payload):
         if not ui_clients:
@@ -122,9 +106,12 @@ async def main():
             except Exception:
                 ui_clients.discard(u)
 
+    k.email_notify_callback = lambda msg: asyncio.run_coroutine_threadsafe(notify_ui({"log": msg}), main_loop)
+
     async def device(ws):
-        pcm, recording, tasks, hot = bytearray(), False, set(), set()
+        pcm, recording, tasks = bytearray(), False, set()
         lock, loop = asyncio.Lock(), asyncio.get_running_loop()
+        k.reset_session_alerts()
 
         def send(text):
             if text.startswith("set_alarm "):
@@ -191,13 +178,16 @@ async def main():
                     start(answer(bytes(pcm)))
                 else:
                     prev_alarm = k.latest["alarm"]
-                    writer.submit(k.handle_line, msg).add_done_callback(
-                        lambda f: f.exception() and print("Save error:", f.exception()))
+                    parsed, voice_warn, incidents = k.parse_and_detect(msg)
+                    if parsed:
+                        writer.submit(k.persist_parsed, parsed).add_done_callback(
+                            lambda f: f.exception() and print("Save error:", f.exception()))
                     if k.latest["alarm"] != prev_alarm:
                         await notify_ui({"state": snapshot()})
-                    text = find_alerts(msg, hot)
-                    if text:
-                        start(alert(text))
+                    if voice_warn:
+                        start(alert(voice_warn))
+                    if incidents:
+                        k.dispatch_incidents_async(incidents)
         finally:
             if k.send_command is send:
                 k.send_command = None
@@ -243,6 +233,26 @@ async def main():
                     cn = data["ch_name"]
                     await asyncio.to_thread(k.name_channel, cn.get("ch"), cn.get("name", ""))
                     await notify_ui({"state": snapshot()})
+                if "email_cfg" in data:
+                    ec = data["email_cfg"]
+                    res = await asyncio.to_thread(
+                        k.configure_email,
+                        enabled=ec.get("on"),
+                        email=ec.get("to"),
+                        cooldown=ec.get("cooldown"),
+                    )
+                    await notify_ui({"state": snapshot(), "log": f"[Email] {res}"})
+                if data.get("email_send"):
+                    es = data["email_send"]
+                    try:
+                        res = await asyncio.to_thread(
+                            k.send_email_now,
+                            subject=str(es.get("subject", "")),
+                            note=str(es.get("note", "")),
+                        )
+                        await notify_ui({"log": f"[Email] {res}"})
+                    except Exception as e:
+                        await notify_ui({"log": f"[Email error] {e}"})
                 if data.get("ask"):
                     try:
                         answer = await asyncio.to_thread(k.ask, client, model, data["ask"])

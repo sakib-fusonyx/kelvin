@@ -101,6 +101,7 @@
   <h1>PULSE <span class="badge">STUDIO</span></h1>
   <button class="primary" id="connectBtn">Connect USB</button>
   <button class="cloud" id="cloudToggleBtn">Connect Cloud</button>
+  <button id="mailBtn">Gmail</button>
   <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span></div>
   <div class="spacer"></div>
   <label class="chk" id="autoLbl"><input type="checkbox" id="autoSave"> Auto-save</label>
@@ -118,6 +119,16 @@
   <button class="cloud" id="cloudGo">Connect Now</button>
   <button id="cloudBk" disabled>Cloud Backup JSON</button>
   <span class="hint" id="cloudState">Disconnected</span>
+</div>
+
+<div class="panel-row" id="mailBar">
+  <div class="grp">Mobile Gmail <input id="mailTo" type="email" placeholder="yourname@gmail.com" style="width:210px"></div>
+  <label class="chk"><input type="checkbox" id="mailOn" checked> Auto alert on alarm / abnormal</label>
+  <div class="grp">Cooldown <input id="mailCd" type="number" value="120" min="15" max="3600" style="width:70px"> s</div>
+  <button class="primary sm" id="mailSave">Save</button>
+  <button class="sm" id="mailTest">Send Test Email</button>
+  <button class="sm" id="mailReport">Send Live Report</button>
+  <span class="hint" id="mailState">Connect Cloud first</span>
 </div>
 
 <div class="panel-row" id="settings">
@@ -404,6 +415,18 @@ function applyCloudState(st){
     store.set("names", names); dirty = true;
   }
   if (Array.isArray(st.notes)) renderNotes(st.notes);
+  if ("email_to" in st && document.activeElement !== $("mailTo")) $("mailTo").value = st.email_to || "";
+  if ("email_on" in st){
+    $("mailOn").checked = !!st.email_on;
+    $("mailBtn").classList.toggle("on", !!st.email_on && !!st.email_to && !!st.email_transport);
+    $("mailBtn").textContent = st.email_on && st.email_transport ? "Gmail ●" : "Gmail";
+  }
+  if ("email_cooldown" in st && document.activeElement !== $("mailCd")) $("mailCd").value = st.email_cooldown;
+  if ("email_transport" in st){
+    $("mailState").textContent = st.email_transport
+      ? `Ready (${st.email_transport}) -> ${st.email_to || "set Gmail"}`
+      : "Set GMAIL_WEBHOOK_URL (or RESEND_API_KEY) on Render";
+  }
   espOnline = !!st.device;
   $("cloudState").textContent = cloudConnected ? (espOnline ? "Connected · ESP online" : "Connected · ESP offline") : "Disconnected";
 }
@@ -468,6 +491,7 @@ function connectCloud(){
   };
 }
 $("cloudToggleBtn").onclick = () => $("cloudBar").classList.toggle("open");
+$("mailBtn").onclick = () => $("mailBar").classList.toggle("open");
 $("cloudGo").onclick = () => cloudConnected ? ws.close() : connectCloud();
 $("cloudBk").onclick = () => wsSend({ backup: true });
 
@@ -871,6 +895,24 @@ function sendAsk(){
 $("askSend").onclick = sendAsk;
 $("askIn").onkeydown = e => { if (e.key === "Enter") sendAsk(); };
 $("noteAdd").onclick = () => { const t = $("noteIn").value.trim(); if (t && cloudOk()){ wsSend({ add_note: t }); $("noteIn").value = ""; } };
+function sendEmailCfg(){
+  if (!cloudOk()){ $("info").textContent = "Connect Cloud first to configure Gmail alerts."; return; }
+  wsSend({ email_cfg: { to: $("mailTo").value.trim(), on: $("mailOn").checked, cooldown: +$("mailCd").value || 120 } });
+  $("info").textContent = "Saving Gmail alert settings…";
+}
+$("mailSave").onclick = sendEmailCfg;
+$("mailOn").onchange = sendEmailCfg;
+$("mailTest").onclick = () => {
+  if (!cloudOk()){ $("info").textContent = "Connect Cloud first."; return; }
+  sendEmailCfg();
+  wsSend({ email_send: { subject: "🚨 [PULSE TEST] Mobile Gmail Alerts Ready!", note: "Live test from PULSE Studio. Your custom thermocouple names and any temperature / fault abnormalities will arrive directly in your mobile Gmail." } });
+  $("info").textContent = "Sending test Gmail alert…";
+};
+$("mailReport").onclick = () => {
+  if (!cloudOk()){ $("info").textContent = "Connect Cloud first."; return; }
+  wsSend({ email_send: { subject: "", note: "Live telemetry snapshot requested from PULSE Studio." } });
+  $("info").textContent = "Sending live Gmail telemetry report…";
+};
 
 /* ---------- Recording / Export ---------- */
 $("recBtn").onclick = async () => {
