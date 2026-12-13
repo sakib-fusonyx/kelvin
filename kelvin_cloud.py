@@ -1,5 +1,5 @@
 """
-PULSE in the cloud: device voice + data, and a control page with voice & volume controls.
+PULSE in the cloud: device voice + data, and full two-way UI control/sync.
 Environment variables: KELVIN_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN,
   plus GEMINI_API_KEY and/or OPENROUTER_API_KEY
 Optional: GROQ_API_KEY (Whisper STT), TTS_VOICE (default voice)
@@ -121,14 +121,27 @@ async def main():
         sys.exit("Missing setting: KELVIN_KEY")
     or_key = os.environ.get("OPENROUTER_API_KEY")
     gemini_key = os.environ.get("GEMINI_API_KEY")
-    if not or_key and not gemini_key:
-        sys.exit("Missing setting: set GEMINI_API_KEY or OPENROUTER_API_KEY")
+    groq_key = os.environ.get("GROQ_API_KEY")
+    if not or_key and not gemini_key and not groq_key:
+        sys.exit("Missing setting: set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY")
 
     client = OpenAI(api_key=or_key, base_url="https://openrouter.ai/api/v1") if or_key else None
     model = k.MODEL
     active_brain = k.GEMINI_MODEL if gemini_key else model
-    state = {"volume": saved_volume(), "voice": saved_voice()}
+    state = {"volume": saved_volume(), "voice": saved_voice(), "muted": False, "emo": "neutral"}
     ui_clients = set()
+
+    def snapshot():
+        return {
+            "volume": state["volume"],
+            "voice": state["voice"],
+            "muted": state["muted"],
+            "emo": state["emo"],
+            "alarm": k.latest["alarm"],
+            "ch_names": k._channel_names,
+            "notes": k.list_notes(),
+            "device": k.send_command is not None,
+        }
 
     async def notify_ui(payload):
         if not ui_clients:
@@ -143,8 +156,21 @@ async def main():
     async def device(ws):
         pcm, recording, tasks, hot = bytearray(), False, set(), set()
         lock, loop = asyncio.Lock(), asyncio.get_running_loop()
-        send = lambda text: asyncio.run_coroutine_threadsafe(ws.send(text), loop).result(5)
+
+        def send(text):
+            if text.startswith("set_alarm "):
+                try:
+                    k.latest["alarm"] = float(text.split()[1])
+                except Exception:
+                    pass
+            elif text.startswith("set_buzzer "):
+                state["muted"] = text.strip().endswith("1")
+            elif text.startswith("emo "):
+                state["emo"] = text.split()[1].strip()
+            asyncio.run_coroutine_threadsafe(ws.send(text), loop).result(5)
+
         k.send_command = send
+        await notify_ui({"state": snapshot()})
 
         def start(job):
             task = asyncio.create_task(job)
@@ -154,6 +180,7 @@ async def main():
         async def answer(audio):
             async with lock:
                 await v.reply(ws, audio, client, model, notify=notify_ui)
+                await notify_ui({"state": snapshot()})
 
         async def alert(text):
             async with lock:
@@ -164,6 +191,8 @@ async def main():
                 try:
                     await ws.send("say")
                     await ws.send("emo surprised")
+                    state["emo"] = "surprised"
+                    await notify_ui({"state": snapshot()})
                     await v.send_speech(ws, text)
                 except Exception as e:
                     print("Alert error:", e, flush=True)
@@ -185,24 +214,28 @@ async def main():
                     recording = False
                     start(answer(bytes(pcm)))
                 else:
+                    prev_alarm = k.latest["alarm"]
                     writer.submit(k.handle_line, msg).add_done_callback(
                         lambda f: f.exception() and print("Save error:", f.exception()))
+                    if k.latest["alarm"] != prev_alarm:
+                        await notify_ui({"state": snapshot()})
                     text = find_alerts(msg, hot)
                     if text:
                         start(alert(text))
         finally:
             if k.send_command is send:
                 k.send_command = None
+            await notify_ui({"state": snapshot()})
 
     async def control(ws):
         async def status():
             while True:
-                age = round(k.time.time() - k.latest["ts"]) if k.latest["ts"] else None
-                await ws.send(json.dumps({"temps": k.latest["temps"], "age": age}))
-                await asyncio.sleep(2)
+                age = round(k.time.time() - k.latest["ts"], 1) if k.latest["ts"] else None
+                await ws.send(json.dumps({"temps": k.latest["temps"], "age": age, "device": k.send_command is not None}))
+                await asyncio.sleep(0.5)
 
         ui_clients.add(ws)
-        await ws.send(json.dumps({"volume": state["volume"], "voice": state["voice"]}))
+        await ws.send(json.dumps({"volume": state["volume"], "voice": state["voice"], "state": snapshot()}))
         ticker = asyncio.create_task(status())
         try:
             async for msg in ws:
@@ -213,17 +246,32 @@ async def main():
                     state["volume"] = set_volume(data["volume"])
                     await asyncio.to_thread(
                         k.run, "INSERT OR REPLACE INTO settings VALUES('volume',?)", (str(state["volume"]),))
+                    await notify_ui({"state": snapshot()})
                 if "voice" in data:
                     state["voice"] = set_voice(data["voice"])
                     await asyncio.to_thread(
                         k.run, "INSERT OR REPLACE INTO settings VALUES('voice',?)", (state["voice"],))
-                    await notify_ui({"voice": state["voice"], "log": f"[Voice changed to {state['voice']}]"})
+                    await notify_ui({"voice": state["voice"], "state": snapshot(), "log": f"[Voice changed to {state['voice']}]"})
+                if data.get("cmd"):
+                    res = await asyncio.to_thread(k.to_logger, str(data["cmd"]))
+                    await notify_ui({"state": snapshot(), "log": f"[Device] {data['cmd']} -> {res}"})
+                if data.get("add_note"):
+                    await asyncio.to_thread(k.remember, str(data["add_note"]))
+                    await notify_ui({"state": snapshot()})
+                if "del_note" in data:
+                    await asyncio.to_thread(k.forget, int(data["del_note"]))
+                    await notify_ui({"state": snapshot()})
+                if "ch_name" in data:
+                    cn = data["ch_name"]
+                    await asyncio.to_thread(k.name_channel, cn.get("ch"), cn.get("name", ""))
+                    await notify_ui({"state": snapshot()})
                 if data.get("ask"):
                     try:
                         answer = await asyncio.to_thread(k.ask, client, model, data["ask"])
                     except Exception as e:
                         answer = f"AI error: {e}"
                     await ws.send(json.dumps({"answer": re.sub(r"\[\w+\]", "", answer or "").strip()}))
+                    await notify_ui({"state": snapshot()})
         finally:
             ui_clients.discard(ws)
             ticker.cancel()

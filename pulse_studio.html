@@ -1,0 +1,965 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PULSE Studio · Thermocouple Logger</title>
+<style>
+  :root{
+    --bg:#0B1120; --card:#111A2E; --card2:#16223B; --line:#23314D; --text:#E2E8F0; --muted:#8FA3C4;
+    --accent:#3B82F6; --accent-d:#2563EB; --danger:#EF4444; --ok:#22C55E; --warn:#F59E0B; --cyan:#22D3EE;
+  }
+  body.light{
+    --bg:#F4F6F9; --card:#FFFFFF; --card2:#F8FAFC; --line:#E3E8EF; --text:#0F172A; --muted:#64748B;
+    --accent:#2563EB; --accent-d:#1D4ED8; --danger:#DC2626; --ok:#16A34A; --warn:#D97706; --cyan:#0284C7;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--text);font:13.5px/1.4 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+       display:flex;flex-direction:column;padding:14px 16px;gap:10px;min-height:100vh}
+  button,select,input{font:inherit;color:inherit}
+  button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 12px;height:34px;cursor:pointer;transition:.12s}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.45;cursor:default}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.primary:hover:not(:disabled){background:var(--accent-d)}
+  button.cloud{background:#0EA5E9;border-color:#0EA5E9;color:#fff;font-weight:600}
+  button.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
+  button.rec{color:var(--danger);font-weight:600}
+  button.on{border-color:var(--accent);background:rgba(59,130,246,.15)}
+  button.sm{height:28px;padding:0 9px;font-size:12px;border-radius:6px}
+  select,input{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:0 9px;height:34px}
+  input[type=number]{width:86px}
+  input.map{width:92px;letter-spacing:.12em}
+
+  .bar{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+  .bar h1{font-size:17px;margin:0 8px 0 0;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:6px}
+  .badge{font-size:11px;padding:2px 7px;border-radius:99px;background:rgba(34,211,238,.15);color:var(--cyan);font-weight:600}
+  .spacer{flex:1}
+  .status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;min-width:130px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#64748B}
+  .dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--danger)}
+
+  .panel-row{display:none;flex-wrap:wrap;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;color:var(--muted)}
+  .panel-row.open{display:flex}
+  .grp{display:flex;align-items:center;gap:6px}
+
+  .main-grid{display:grid;grid-template-columns:1fr 330px;gap:12px;flex:1;min-height:420px}
+  @media (max-width:1080px){.main-grid{grid-template-columns:1fr}}
+
+  .left-col{display:flex;flex-direction:column;gap:10px;min-width:0}
+  .graph{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;flex:1;min-height:300px}
+  .ghead{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+  .ghead h2{font-size:14px;margin:0;font-weight:600}
+  .ghead label{color:var(--muted);display:flex;align-items:center;gap:5px}
+  #fixedBox{display:none;gap:6px}
+  #fixedBox.open{display:flex}
+  .canvaswrap{position:relative;flex:1;min-height:240px}
+  #plot{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+  #plot.grabbing{cursor:grabbing}
+  #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:20px;pointer-events:none}
+
+  .cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+  @media (max-width:1280px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media (max-width:560px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .ch{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;padding:8px 11px 6px;cursor:pointer;user-select:none;text-align:left;height:auto;display:block;width:100%}
+  .ch.off{opacity:.45}
+  .ch .name{display:flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px}
+  .ch .name i{width:9px;height:9px;border-radius:50%;background:var(--c);display:inline-block}
+  .ch .val{font-size:23px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .ch.hot .val{color:var(--danger)}
+  .ch .mm{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+  .ch canvas{width:100%;height:38px;display:block;margin-top:3px}
+
+  .ai-side{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+  .oled-box{background:#040812;border:2px solid #1E293B;border-radius:12px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:4px;box-shadow:inset 0 0 20px rgba(34,211,238,.08)}
+  #eyes{width:100%;height:110px;display:block}
+  .oled-meta{display:flex;width:100%;justify-content:space-between;font-size:11px;color:#67E8F9;font-family:ui-monospace,monospace}
+
+  .sec-title{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-top:2px}
+  .btn-row{display:flex;flex-wrap:wrap;gap:5px}
+  .chat-log{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px;height:130px;overflow-y:auto;font-size:12px;white-space:pre-wrap}
+  .notes-list{max-height:88px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+  .note-item{display:flex;align-items:center;justify-content:space-between;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px}
+  .note-item button{height:22px;padding:0 6px;font-size:11px}
+
+  .names{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .names input{width:112px;border-left:4px solid var(--c)}
+  .info{color:var(--muted);font-size:12px;min-height:18px}
+  .hint{color:var(--muted);font-size:11.5px}
+  .chk{display:flex;align-items:center;gap:5px;color:var(--muted);cursor:pointer;user-select:none}
+  .chk input{width:15px;height:15px;padding:0;margin:0}
+  .warnbox{background:#FEF3C7;color:#78350F;border:1px solid #FCD34D;border-radius:10px;padding:10px 14px;display:none}
+  .warnbox.show{display:block}
+</style>
+</head>
+<body>
+
+<div class="warnbox" id="unsupported">
+  USB Serial requires <b>Google Chrome</b> or <b>Microsoft Edge</b>, or use <b>Connect Cloud</b> to stream wirelessly over Wi-Fi!
+</div>
+
+<div class="bar">
+  <h1>PULSE <span class="badge">STUDIO</span></h1>
+  <button class="primary" id="connectBtn">Connect USB</button>
+  <button class="cloud" id="cloudToggleBtn">Connect Cloud</button>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span></div>
+  <div class="spacer"></div>
+  <label class="chk" id="autoLbl"><input type="checkbox" id="autoSave"> Auto-save</label>
+  <button class="rec" id="recBtn">● Record</button>
+  <button id="saveBtn" disabled>Save CSV</button>
+  <button id="xlsxBtn" disabled>Export Excel</button>
+  <button id="clearBtn">Clear</button>
+  <button id="soundBtn">🔔 Sound on</button>
+  <button id="themeBtn">☀ Light</button>
+  <button id="setBtn" aria-expanded="false">Settings</button>
+</div>
+
+<div class="panel-row" id="cloudBar">
+  <div class="grp">Cloud Host <input id="cloudHost" value="kelvin-sakib.onrender.com" style="width:210px"></div>
+  <div class="grp">Access Key <input id="cloudKey" type="password" placeholder="KELVIN_KEY" style="width:150px"></div>
+  <button class="cloud" id="cloudGo">Connect Now</button>
+  <button id="cloudBk" disabled>Cloud Backup JSON</button>
+  <span class="hint" id="cloudState">Disconnected</span>
+</div>
+
+<div class="panel-row" id="settings">
+  <div class="grp">Thermocouple <select id="tcType"></select><button id="tcApply">Apply</button></div>
+  <div class="grp">Filter <select id="filt"><option value="5">50 Hz</option><option value="6">60 Hz</option></select><button id="filtApply">Apply</button></div>
+  <div class="grp">Map <input class="map" id="mapIn" value="123456" maxlength="6" inputmode="numeric"><button id="mapApply">Apply</button></div>
+  <div class="grp">Alarm °C <input type="number" id="alarm" value="100" step="1"></div>
+  <div class="grp" style="flex-basis:100%">Channel names <span class="names" id="namesBox"></span></div>
+</div>
+
+<div class="main-grid">
+  <div class="left-col">
+    <section class="graph">
+      <div class="ghead">
+        <h2>Live temperature</h2>
+        <span class="hint">Scroll = zoom · drag = pan · double-click = live</span>
+        <button id="liveBtn" class="primary sm" style="display:none">Back to live</button>
+        <div class="spacer"></div>
+        <select id="view"><option value="combined">Combined</option><option value="separate">Separate lanes</option></select>
+        <select id="scale"><option value="auto">Auto scale</option><option value="fixed">Fixed</option></select>
+        <span id="fixedBox"><label>min <input type="number" id="ymin" value="0"></label><label>max <input type="number" id="ymax" value="200"></label></span>
+        <select id="win">
+          <option value="10">10 s</option><option value="30" selected>30 s</option>
+          <option value="60">1 min</option><option value="300">5 min</option><option value="600">10 min</option><option value="custom" disabled>Custom</option>
+        </select>
+      </div>
+      <div class="canvaswrap">
+        <canvas id="plot"></canvas>
+        <div id="empty">Click <b>Connect USB</b> or <b>Connect Cloud</b> to stream all 6 channels live.</div>
+      </div>
+    </section>
+
+    <section class="cards" id="cards"></section>
+  </div>
+
+  <aside class="ai-side">
+    <div class="oled-box">
+      <canvas id="eyes"></canvas>
+      <div class="oled-meta"><span id="eyeMood">MOOD: NEUTRAL</span><span id="espLink">ESP: OFFLINE</span></div>
+    </div>
+
+    <div class="sec-title">Hardware &amp; Siren Controls</div>
+    <div class="btn-row">
+      <button class="sm" data-cmd="led auto">LED Auto</button>
+      <button class="sm" data-cmd="led red">Red</button>
+      <button class="sm" data-cmd="led green">Green</button>
+      <button class="sm" data-cmd="led both">Both</button>
+      <button class="sm" data-cmd="led party">Party Show</button>
+      <button class="sm" data-cmd="beep 3">Beep x3</button>
+      <button class="sm danger" data-cmd="siren 1 15">Siren ON</button>
+      <button class="sm" data-cmd="siren 0 0">Siren OFF</button>
+      <button class="sm" id="espMuteBtn">Mute ESP</button>
+      <button class="sm" data-cmd="screen face">OLED Eyes</button>
+      <button class="sm" data-cmd="screen data">OLED Data</button>
+    </div>
+    <div class="btn-row">
+      <select id="moodPick" style="flex:1;height:28px;font-size:12px">
+        <option value="neutral">Mood: Neutral</option><option value="happy">Happy</option>
+        <option value="excited">Excited</option><option value="love">Love</option>
+        <option value="surprised">Surprised</option><option value="angry">Angry</option>
+        <option value="sad">Sad</option><option value="sleepy">Sleepy</option>
+      </select>
+      <input id="bannerIn" placeholder="OLED banner text..." maxlength="22" style="flex:1.2;height:28px;font-size:12px">
+      <button class="sm" id="bannerSend">Show</button>
+    </div>
+
+    <div class="sec-title">Voice &amp; Volume</div>
+    <div class="btn-row" style="align-items:center">
+      <select id="voiceSel" style="flex:1;height:30px;font-size:12px">
+        <option value="en-US-AriaNeural">Aria (US F)</option><option value="en-US-AvaNeural">Ava (US F)</option>
+        <option value="en-US-EmmaNeural">Emma (US F)</option><option value="en-US-JennyNeural">Jenny (US F)</option>
+        <option value="en-US-AnaNeural">Ana (US Playful)</option><option value="en-US-AndrewNeural">Andrew (US M)</option>
+        <option value="en-US-BrianNeural">Brian (US M)</option><option value="en-US-GuyNeural">Guy (US M)</option>
+        <option value="en-IN-NeerjaNeural">Neerja (IN F)</option><option value="en-IN-PrabhatNeural">Prabhat (IN M)</option>
+        <option value="en-GB-SoniaNeural">Sonia (UK F)</option><option value="en-GB-RyanNeural">Ryan (UK M)</option>
+      </select>
+      <span class="hint" style="min-width:40px;text-align:right"><b id="volNum">65</b>%</span>
+    </div>
+    <input id="volRange" type="range" min="0" max="100" value="65" style="height:22px;padding:0">
+
+    <div class="sec-title">Ask Pulse (Voice + Chat Sync)</div>
+    <div class="chat-log" id="chatLog"></div>
+    <div class="btn-row">
+      <input id="askIn" placeholder="Ask Pulse or command it..." style="flex:1;height:32px">
+      <button class="primary sm" id="askSend" style="height:32px">Send</button>
+    </div>
+
+    <div class="sec-title">Remembered Notes</div>
+    <div class="notes-list" id="notesList"></div>
+    <div class="btn-row">
+      <input id="noteIn" placeholder="Add note to remember..." style="flex:1;height:28px;font-size:12px">
+      <button class="sm" id="noteAdd">Save</button>
+    </div>
+  </aside>
+</div>
+
+<div class="info" id="info">Ready. Connect via USB (115200 baud) or wirelessly via Cloud.</div>
+
+<script>
+(() => {
+"use strict";
+const N = 6, BAUD = 115200, MAXS = 40000;
+const COLORS = ["#3B82F6","#EF4444","#10B981","#F59E0B","#A855F7","#06B6D4"];
+const $ = id => document.getElementById(id);
+
+/* ---------- helpers ---------- */
+function parseLine(line){
+  const p = line.split(",").map(s => s.trim());
+  if (p.length !== N) return null;
+  const out = [];
+  for (const s of p){
+    if (!/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(s) && !/^nan$/i.test(s)) return null;
+    const v = parseFloat(s);
+    out.push(Number.isFinite(v) && v >= -250 && v <= 1800 ? v : null);
+  }
+  return out;
+}
+function niceTicks(lo, hi, target = 6){
+  const span = Math.max(hi - lo, 1e-9), raw = span / target, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = 10 * mag;
+  for (const m of [1, 2, 2.5, 5, 10]) if (raw <= m * mag){ step = m * mag; break; }
+  const ticks = []; for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+const fmtAgo = s => { s = Math.abs(s); return s < 1 ? "now" : s < 90 ? `-${Math.round(s)}s` : `-${+(s / 60).toFixed(1)}m`; };
+function appendLog(line){
+  const el = $("chatLog");
+  el.textContent += line + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ---------- state ---------- */
+const samples = [], arrivals = [];
+let t0 = performance.now() / 1000;
+let last = Array(N).fill(null), mins = Array(N).fill(null), maxs = Array(N).fill(null);
+const visible = Array(N).fill(true);
+let recording = false, rows = [], dirty = true;
+let port = null, reader = null, keepReading = false;
+let ws = null, cloudConnected = false, espOnline = false;
+let alarm = 100, winS = 30, fixed = null, hover = null, viewMode = "combined";
+const CEIL = { K: 1372, J: 1200, T: 400, N: 1300, E: 1000, S: 1768, R: 1768, B: 1820 };
+let tcCeil = CEIL.K;
+const openCh = Array(N).fill(false);
+const PAD_L = 54, PAD_R = 14;
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem("tcLogger." + k); return v === null ? d : JSON.parse(v); }catch(_){ return d; } },
+  set(k, v){ try{ localStorage.setItem("tcLogger." + k, JSON.stringify(v)); }catch(_){} }
+};
+let names = store.get("names", null);
+if (!Array.isArray(names) || names.length !== N || names.some(x => typeof x !== "string" || !x.trim())) names = Array.from({ length: N }, (_, i) => "T" + (i + 1));
+names = names.map(x => x.slice(0, 14));
+let soundOn = store.get("sound", true) !== false;
+let follow = true, viewEnd = 0;
+let audioCtx = null, lastBeep = 0, alarmOn = false, espMuted = false, aiMood = "neutral";
+let autoHandle = null, autoWritten = 0, autoBusy = false, autoTimer = null, autoFail = "";
+const rng = Array.from({ length: N + 1 }, () => ({ lo: 0, hi: 50, init: false }));
+
+/* ---------- build UI bits ---------- */
+for (const t of ["K","J","T","N","E","S","R","B"]) $("tcType").add(new Option("Type " + t, t));
+const cardEls = [];
+for (let i = 0; i < N; i++){
+  const b = document.createElement("button");
+  b.className = "ch"; b.style.setProperty("--c", COLORS[i]);
+  b.innerHTML = `<div class="name"><i></i><span class="nm">${names[i]}</span></div><div class="val">--</div><div class="mm">min --   max --</div><canvas></canvas>`;
+  b.onclick = () => { visible[i] = !visible[i]; b.classList.toggle("off", !visible[i]); dirty = true; };
+  $("cards").appendChild(b);
+  cardEls.push({ el: b, nm: b.querySelector(".nm"), val: b.querySelector(".val"), mm: b.querySelector(".mm"), cv: b.querySelector("canvas") });
+}
+const nameInputs = [];
+for (let i = 0; i < N; i++){
+  const inp = document.createElement("input");
+  inp.className = "nm"; inp.maxLength = 14; inp.value = names[i]; inp.placeholder = "T" + (i + 1);
+  inp.style.setProperty("--c", COLORS[i]);
+  inp.oninput = () => { names[i] = inp.value.trim() || "T" + (i + 1); cardEls[i].nm.textContent = names[i]; store.set("names", names); dirty = true; };
+  inp.onchange = () => { if (cloudOk()) wsSend({ ch_name: { ch: "T" + (i + 1), name: names[i] } }); };
+  $("namesBox").appendChild(inp); nameInputs.push(inp);
+}
+
+/* ---------- shared ingest ---------- */
+function ingestTemps(v){
+  v = v.map((x, i) => {
+    const ok = x !== null && Number.isFinite(x) && x < tcCeil - 1;
+    openCh[i] = !ok;
+    return ok ? x : null;
+  });
+  const now = performance.now() / 1000, t = now - t0;
+  samples.push({ t, v }); if (samples.length > MAXS) samples.splice(0, 2000);
+  arrivals.push(now); if (arrivals.length > 21) arrivals.shift();
+  v.forEach((x, i) => {
+    last[i] = x;
+    if (x !== null){ mins[i] = mins[i] === null ? x : Math.min(mins[i], x); maxs[i] = maxs[i] === null ? x : Math.max(maxs[i], x); }
+  });
+  if (recording) rows.push([new Date().toISOString(), t.toFixed(3), ...v.map(x => x === null ? "" : x.toFixed(3))]);
+  checkAlarm(now);
+  dirty = true;
+}
+
+/* ---------- USB serial ---------- */
+const hasSerial = "serial" in navigator;
+if (!hasSerial){ $("unsupported").classList.add("show"); $("connectBtn").disabled = true; }
+function setStatus(text, kind){ $("statusText").textContent = text; $("dot").className = "dot " + (kind || ""); }
+function setConnectedUI(on){ const b = $("connectBtn"); b.textContent = on ? "Disconnect USB" : "Connect USB"; b.className = on ? "danger" : "primary"; }
+
+async function connectUSB(){
+  try{
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: BAUD });
+    try { await port.setSignals({ dataTerminalReady: true }); } catch(_){}
+  }catch(e){
+    port = null;
+    if (e && e.name !== "NotFoundError") setStatus("USB error", "bad"), $("info").textContent = "Port error: " + e.message;
+    return;
+  }
+  arrivals.length = 0; keepReading = true;
+  setConnectedUI(true); setStatus("USB waiting…", "warn");
+  readLoop();
+}
+async function disconnectUSB(){
+  keepReading = false;
+  try { if (reader) await reader.cancel(); } catch(_){}
+  try { if (port) await port.close(); } catch(_){}
+  port = null; reader = null;
+  setConnectedUI(false); if (!cloudConnected) setStatus("Not connected", "");
+}
+async function readLoop(){
+  const dec = new TextDecoder(); let buf = "";
+  while (port && port.readable && keepReading){
+    reader = port.readable.getReader();
+    try{
+      while (true){
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0){
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (line){
+            const v = parseLine(line);
+            if (!v) $("info").textContent = "Logger: " + line.slice(0, 120);
+            else ingestTemps(v);
+          }
+        }
+        if (buf.length > 4096) buf = "";
+      }
+    }catch(e){
+      if (keepReading){ setStatus("USB lost", "bad"); $("info").textContent = "Serial: " + e.message; }
+      keepReading = false;
+    }finally{ try { reader.releaseLock(); } catch(_){} }
+  }
+  if (!keepReading && port){ try { await port.close(); } catch(_){} port = null; setConnectedUI(false); }
+}
+async function sendUSB(text){
+  if (!port || !port.writable) return false;
+  const w = port.writable.getWriter();
+  try { await w.write(new TextEncoder().encode(text + "\n")); $("info").textContent = "USB sent: " + text; return true; }
+  catch(e){ $("info").textContent = "Send failed: " + e.message; return false; }
+  finally { w.releaseLock(); }
+}
+if (hasSerial) navigator.serial.addEventListener("disconnect", () => { if (port) disconnectUSB().then(() => setStatus("USB unplugged", "bad")); });
+
+/* ---------- Cloud WebSocket ---------- */
+const cloudOk = () => ws && ws.readyState === WebSocket.OPEN;
+function wsSend(obj){ if (cloudOk()) ws.send(JSON.stringify(obj)); }
+$("cloudHost").value = localStorage.getItem("pulseHost") || "kelvin-sakib.onrender.com";
+$("cloudKey").value = localStorage.getItem("kkey") || "";
+
+function applyCloudState(st){
+  if (!st) return;
+  if (typeof st.alarm === "number" && Number.isFinite(st.alarm)){
+    alarm = st.alarm; $("alarm").value = st.alarm; dirty = true;
+  }
+  if (typeof st.muted === "boolean"){
+    espMuted = st.muted;
+    $("espMuteBtn").textContent = espMuted ? "Unmute ESP" : "Mute ESP";
+    $("espMuteBtn").classList.toggle("on", espMuted);
+  }
+  if (st.emo){ aiMood = st.emo; $("moodPick").value = st.emo; }
+  if ("volume" in st){ $("volRange").value = st.volume; $("volNum").textContent = st.volume; }
+  if (st.voice) $("voiceSel").value = st.voice;
+  if (st.ch_names){
+    for (let i = 0; i < N; i++){
+      const nm = st.ch_names["T" + (i + 1)];
+      if (nm){ names[i] = nm; nameInputs[i].value = nm; cardEls[i].nm.textContent = nm; }
+    }
+    store.set("names", names); dirty = true;
+  }
+  if (Array.isArray(st.notes)) renderNotes(st.notes);
+  espOnline = !!st.device;
+  $("espLink").textContent = espOnline ? "ESP: ONLINE" : "ESP: OFFLINE";
+  $("espLink").style.color = espOnline ? "#4ADE80" : "#F87171";
+}
+
+function renderNotes(list){
+  const box = $("notesList"); box.innerHTML = "";
+  if (!list.length){ box.innerHTML = `<span class="hint">No saved notes yet.</span>`; return; }
+  for (const n of list){
+    const row = document.createElement("div"); row.className = "note-item";
+    const span = document.createElement("span"); span.textContent = n.text;
+    const del = document.createElement("button"); del.textContent = "×";
+    del.onclick = () => wsSend({ del_note: n.id });
+    row.append(span, del); box.appendChild(row);
+  }
+}
+
+function connectCloud(){
+  if (ws){ ws.close(); ws = null; }
+  const host = $("cloudHost").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const key = $("cloudKey").value;
+  localStorage.setItem("pulseHost", host);
+  localStorage.setItem("kkey", key);
+  $("cloudState").textContent = "Connecting…";
+  ws = new WebSocket(`wss://${host}/ui?key=${encodeURIComponent(key)}`);
+  ws.onopen = () => {
+    cloudConnected = true;
+    $("cloudState").textContent = "Connected";
+    $("cloudGo").textContent = "Disconnect";
+    $("cloudGo").className = "danger";
+    $("cloudBk").disabled = false;
+    if (!port) setStatus("Cloud connected", "ok");
+  };
+  ws.onclose = () => {
+    cloudConnected = false; espOnline = false;
+    $("cloudState").textContent = "Disconnected";
+    $("cloudGo").textContent = "Connect Now";
+    $("cloudGo").className = "cloud";
+    $("cloudBk").disabled = true;
+    $("espLink").textContent = "ESP: OFFLINE";
+    if (!port) setStatus("Not connected", "");
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.backup){
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(m.backup)], { type: "application/json" }));
+      a.download = "pulse-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+      a.click();
+    }
+    if (m.state) applyCloudState(m.state);
+    if ("volume" in m){ $("volRange").value = m.volume; $("volNum").textContent = m.volume; }
+    if (m.voice) $("voiceSel").value = m.voice;
+    if ("device" in m){
+      espOnline = !!m.device;
+      $("espLink").textContent = espOnline ? "ESP: ONLINE" : "ESP: OFFLINE";
+      $("espLink").style.color = espOnline ? "#4ADE80" : "#F87171";
+    }
+    if (m.temps && !port){
+      if (m.age !== null && m.age < 5) ingestTemps(m.temps);
+      if (!port) setStatus(m.age === null ? "Cloud · no data" : m.age < 5 ? "Cloud · Live" : `Cloud · ${m.age}s old`, m.age !== null && m.age < 5 ? "ok" : "warn");
+    }
+    if (m.answer) appendLog("Pulse: " + m.answer);
+    if (m.log) appendLog(m.log);
+  };
+}
+$("cloudToggleBtn").onclick = () => $("cloudBar").classList.toggle("open");
+$("cloudGo").onclick = () => cloudConnected ? ws.close() : connectCloud();
+$("cloudBk").onclick = () => wsSend({ backup: true });
+
+/* ---------- Animated AI Eyes (matches ESP32 OLED) ---------- */
+const eyeCv = $("eyes");
+let nextBlink = 0, blinkEnd = 0, blinkStart = 0, nextLook = 0, lookTX = 0, lookTY = 0, lookCX = 0, lookCY = 0;
+function currentEyeMood(){
+  if (alarmOn) return "angry";
+  if (aiMood && aiMood !== "neutral") return aiMood;
+  if (!last.some(v => v !== null)) return "sad";
+  return ((Date.now() / 1000 | 0) % 25 < 3) ? "happy" : "neutral";
+}
+function drawAIEyes(ts){
+  const { x, w, h } = fitCanvas(eyeCv);
+  x.clearRect(0, 0, w, h);
+  const mood = currentEyeMood();
+  $("eyeMood").textContent = "MOOD: " + mood.toUpperCase();
+
+  if (ts > nextBlink){ blinkStart = ts; blinkEnd = ts + 170; nextBlink = ts + 2500 + Math.random() * 3000; }
+  if (ts > nextLook){ lookTX = (Math.floor(Math.random() * 3) - 1) * 10; lookTY = (Math.floor(Math.random() * 3) - 1) * 4; nextLook = ts + 3000 + Math.random() * 3500; }
+  lookCX += (lookTX - lookCX) * 0.14; lookCY += (lookTY - lookCY) * 0.14;
+  let blink = 0;
+  if (ts < blinkEnd){ const f = (ts - blinkStart) / 170; blink = (f < 0.3 || f > 0.7) ? 0.55 : 1.0; }
+
+  const cxL = w * 0.31 + lookCX, cxR = w * 0.69 + lookCX, cyBase = h * 0.50 + lookCY;
+  x.fillStyle = mood === "angry" ? "#F87171" : mood === "love" ? "#FB7185" : "#67E8F9";
+  x.shadowColor = x.fillStyle; x.shadowBlur = 12;
+
+  if (mood === "love"){
+    const s = 14 + 2 * Math.sin(ts * 0.008);
+    for (const cx of [cxL, cxR]){
+      x.beginPath();
+      x.moveTo(cx, cyBase + s * 0.9);
+      x.bezierCurveTo(cx - s * 1.4, cyBase - s * 0.2, cx - s * 0.7, cyBase - s * 1.2, cx, cyBase - s * 0.35);
+      x.bezierCurveTo(cx + s * 0.7, cyBase - s * 1.2, cx + s * 1.4, cyBase - s * 0.2, cx, cyBase + s * 0.9);
+      x.fill();
+    }
+    requestAnimationFrame(drawAIEyes);
+    return;
+  }
+
+  for (let side = 0; side < 2; side++){
+    const cx = side === 0 ? cxL : cxR;
+    let ew = 54, eh = 56, er = 16, slant = 0, lidTop = 0, cheek = false, cy = cyBase;
+    if (mood === "happy"){ eh = 50; cheek = true; cy += 10; }
+    else if (mood === "excited"){ if (side === 0){ ew = 58; eh = 62; } else { eh = 50; cheek = true; cy += 10; } }
+    else if (mood === "sad"){ ew = 50; eh = 46; slant = -16; cy += 5; }
+    else if (mood === "sleepy"){ eh = 44; lidTop = 0.55; }
+    else if (mood === "surprised"){ ew = 44; eh = 66; er = 22; }
+    else if (mood === "angry"){ eh = 48; slant = 20; cy += 3; }
+
+    const closing = blink > 0.01 && !cheek && lidTop < 0.4;
+    const drawH = closing ? Math.max(4, eh * (1 - blink)) : eh;
+    const x0 = cx - ew / 2, y0 = cy - drawH / 2;
+
+    x.save();
+    x.beginPath(); x.roundRect(x0, y0, ew, drawH, Math.min(er, drawH / 2)); x.clip();
+    x.fillRect(x0, y0, ew, drawH);
+    x.shadowBlur = 0; x.fillStyle = "#040812";
+    if (!closing){
+      if (lidTop > 0) x.fillRect(x0, y0, ew, drawH * lidTop);
+      if (Math.abs(slant) > 1){
+        const cutLeft = (side === 0 && slant < 0) || (side === 1 && slant > 0);
+        x.beginPath();
+        if (cutLeft){ x.moveTo(x0, y0); x.lineTo(x0 + ew, y0); x.lineTo(x0, y0 + Math.abs(slant)); }
+        else { x.moveTo(x0 + ew, y0); x.lineTo(x0, y0); x.lineTo(x0 + ew, y0 + Math.abs(slant)); }
+        x.closePath(); x.fill();
+      }
+      if (cheek){
+        x.beginPath(); x.arc(cx, y0 + drawH + 12, ew * 0.68, 0, Math.PI * 2); x.fill();
+      }
+    }
+    x.restore();
+  }
+  x.shadowBlur = 0;
+  if (mood === "sleepy"){
+    x.fillStyle = "#67E8F9"; x.font = "bold 12px sans-serif";
+    const step = ((ts / 450) | 0) % 3;
+    if (step >= 0) x.fillText("z", w * 0.82, 26);
+    if (step >= 1) x.fillText("z", w * 0.86, 18);
+    if (step >= 2) x.fillText("Z", w * 0.90, 11);
+  }
+  requestAnimationFrame(drawAIEyes);
+}
+requestAnimationFrame(drawAIEyes);
+
+/* ---------- alarm sound ---------- */
+function ensureAudio(){ try{ if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); }catch(_){} }
+function beep(n){
+  if (!audioCtx || audioCtx.state !== "running") return;
+  const t0 = audioCtx.currentTime;
+  for (let k = 0; k < n; k++){
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain(), a = t0 + k * 0.24;
+    o.type = "square"; o.frequency.value = k % 2 ? 1040 : 880;
+    g.gain.setValueAtTime(0.0001, a); g.gain.exponentialRampToValueAtTime(0.12, a + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, a + 0.18);
+    o.connect(g); g.connect(audioCtx.destination); o.start(a); o.stop(a + 0.2);
+  }
+}
+function checkAlarm(now){
+  const hot = alarm !== null && last.some(v => v !== null && v > alarm);
+  if (hot !== alarmOn){ alarmOn = hot; document.title = hot ? "⚠ ALARM · PULSE Studio" : "PULSE Studio · Thermocouple Logger"; }
+  if (hot && soundOn && now - lastBeep >= 1.2){ lastBeep = now; beep(2); }
+}
+function updateSoundBtn(){ $("soundBtn").textContent = soundOn ? "🔔 Sound on" : "🔕 Sound off"; $("soundBtn").classList.toggle("on", soundOn); }
+
+/* ---------- CSV + Excel export ---------- */
+function csvq(x){ return /[",\r\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }
+function csvHeader(){ return ["Time", "Elapsed_s", "PC_time_s", ...names.map(n => csvq(n + "_C"))].join(","); }
+const fmtLocal = iso => { const d = new Date(iso), p = (n, w = 2) => String(n).padStart(w, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`; };
+function csvLine(r, i, base){
+  return [fmtLocal(r[0]), (i * 0.1).toFixed(1), (parseFloat(r[1]) - base).toFixed(3), ...r.slice(2).map(v => v === "" ? "" : parseFloat(v).toFixed(2))].join(",");
+}
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
+async function startAuto(){
+  autoFail = "";
+  try{
+    autoHandle = await window.showSaveFilePicker({ suggestedName: `thermocouple_log_${stamp()}.csv`, types: [{ description: "CSV file", accept: { "text/csv": [".csv"] } }] });
+    const w = await autoHandle.createWritable();
+    await w.write("\uFEFF" + csvHeader() + "\r\n"); await w.close();
+    autoWritten = 0; autoTimer = setInterval(() => autoFlush(), 10000);
+    return true;
+  }catch(e){ autoHandle = null; if (e && e.name !== "AbortError") autoFail = "auto-save failed"; return false; }
+}
+async function autoFlush(rs = rows){
+  if (!autoHandle || autoBusy) return;
+  const from = autoWritten, chunk = rs.slice(from);
+  if (!chunk.length) return;
+  const base = parseFloat(rs[0][1]), text = chunk.map((r, k) => csvLine(r, from + k, base)).join("\r\n") + "\r\n";
+  autoBusy = true;
+  try{
+    const size = (await autoHandle.getFile()).size, w = await autoHandle.createWritable({ keepExistingData: true });
+    await w.seek(size); await w.write(text); await w.close();
+    autoWritten = from + chunk.length;
+  }catch(e){ autoFail = "auto-save stopped"; clearInterval(autoTimer); autoTimer = null; autoHandle = null; }
+  finally{ autoBusy = false; }
+}
+async function stopAuto(){
+  if (!autoHandle) return;
+  const snap = rows; clearInterval(autoTimer); autoTimer = null;
+  while (autoBusy) await new Promise(r => setTimeout(r, 40));
+  await autoFlush(snap); autoHandle = null;
+}
+
+/* ---------- zoom / pan / drawing ---------- */
+function setFollow(v){ follow = v; $("liveBtn").style.display = v ? "none" : ""; dirty = true; }
+function syncWin(){
+  const sel = $("win"), pre = [...sel.options].find(o => o.value !== "custom" && Math.abs(+o.value - winS) < 0.01);
+  if (pre){ sel.value = pre.value; return; }
+  sel.querySelector('option[value="custom"]').textContent = winS < 90 ? `${winS.toFixed(1)} s` : `${(winS / 60).toFixed(1)} min`;
+  sel.value = "custom";
+}
+const plot = $("plot");
+function fitCanvas(c){
+  const r = c.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(r.width * d)), h = Math.max(1, Math.round(r.height * d));
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  const x = c.getContext("2d"); x.setTransform(d, 0, 0, d, 0, 0);
+  return { x, w: r.width, h: r.height };
+}
+function startIdx(tmin){ let lo = 0, hi = samples.length; while (lo < hi){ const m = (lo + hi) >> 1; samples[m].t < tmin ? lo = m + 1 : hi = m; } return lo; }
+function upperIdx(tmax){ let lo = 0, hi = samples.length; while (lo < hi){ const m = (lo + hi) >> 1; samples[m].t <= tmax ? lo = m + 1 : hi = m; } return lo; }
+function drawPanel(x, g, chans, r, o){
+  const { L, T, pw, ph, tMin, pts, lag } = g;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of pts) for (const i of chans){ const val = s.v[i]; if (val !== null){ if (val < lo) lo = val; if (val > hi) hi = val; } }
+  if (o.fixed){ r.lo = o.fixed[0]; r.hi = o.fixed[1]; r.init = true; }
+  else if (lo !== Infinity){
+    if (o.alarmInRange && alarm !== null && hi > alarm * 0.6) hi = Math.max(hi, alarm);
+    const pad = Math.max((hi - lo) * 0.12, o.minPad), tl = lo - pad, th = hi + pad;
+    if (!r.init){ r.lo = tl; r.hi = th; r.init = true; } else { r.lo += (tl - r.lo) * 0.35; r.hi += (th - r.hi) * 0.35; }
+  }
+  if (r.hi - r.lo < 1e-6) r.hi = r.lo + 1;
+  const X = t => L + (t - tMin) / winS * pw, Y = v => T + ph - (v - r.lo) / (r.hi - r.lo) * ph;
+  const gridCol = document.body.classList.contains("light") ? "#E3E8EF" : "#1E293B";
+  const txtCol = document.body.classList.contains("light") ? "#64748B" : "#8FA3C4";
+
+  x.font = "11px 'Segoe UI',system-ui,sans-serif"; x.textBaseline = "middle"; x.lineWidth = 1;
+  for (const v of niceTicks(r.lo, r.hi, o.ticks)){
+    const y = Math.round(Y(v)) + .5;
+    x.strokeStyle = gridCol; x.beginPath(); x.moveTo(L, y); x.lineTo(L + pw, y); x.stroke();
+    x.fillStyle = txtCol; x.textAlign = "right"; x.fillText(+v.toFixed(2), L - 8, y);
+  }
+  for (const a of niceTicks(lag, lag + winS, 6)){
+    const px = Math.round(L + pw - (a - lag) / winS * pw) + .5;
+    x.strokeStyle = gridCol; x.beginPath(); x.moveTo(px, T); x.lineTo(px, T + ph); x.stroke();
+  }
+  if (alarm !== null && alarm >= r.lo && alarm <= r.hi){
+    x.strokeStyle = "#EF4444"; x.setLineDash([6, 4]); x.beginPath(); x.moveTo(L, Y(alarm)); x.lineTo(L + pw, Y(alarm)); x.stroke(); x.setLineDash([]);
+  }
+  x.save(); x.beginPath(); x.rect(L, T - 2, pw, ph + 4); x.clip();
+  const step = Math.max(1, Math.floor(pts.length / Math.max(pw, 1)));
+  x.lineWidth = o.lw; x.lineJoin = "round"; x.lineCap = "round";
+  for (const i of chans){
+    x.strokeStyle = COLORS[i]; x.beginPath(); let down = false;
+    for (let k = 0; k < pts.length; k += step){
+      const val = pts[k].v[i];
+      if (val === null){ down = false; continue; }
+      down ? x.lineTo(X(pts[k].t), Y(val)) : (x.moveTo(X(pts[k].t), Y(val)), down = true);
+    }
+    const lp = pts[pts.length - 1], lv = lp ? lp.v[i] : null;
+    if (lv !== null) down ? x.lineTo(X(lp.t), Y(lv)) : x.moveTo(X(lp.t), Y(lv));
+    x.stroke();
+    if (lv !== null){ x.fillStyle = COLORS[i]; x.beginPath(); x.arc(X(lp.t), Y(lv), 3.5, 0, 7); x.fill(); }
+  }
+  x.restore();
+  return { X, Y };
+}
+function drawMain(){
+  const { x, w, h } = fitCanvas(plot);
+  x.clearRect(0, 0, w, h);
+  const L = PAD_L, R = PAD_R, T = 10, B = 30, pw = w - L - R, ph = h - T - B;
+  $("empty").style.display = samples.length ? "none" : "flex";
+  if (!samples.length) return;
+
+  const tNow = samples[samples.length - 1].t;
+  const tEnd = follow ? tNow : Math.min(Math.max(viewEnd, Math.min(tNow, samples[0].t + winS)), tNow), tMin = tEnd - winS, lag = tNow - tEnd;
+  const from = startIdx(tMin), to = upperIdx(tEnd), pts = samples.slice(from, to);
+  const withData = new Set();
+  for (const s of pts) for (let i = 0; i < N; i++) if (visible[i] && s.v[i] !== null && Number.isFinite(s.v[i])) withData.add(i);
+  const shown = [...Array(N).keys()].filter(i => visible[i]);
+  const chans = shown.filter(i => withData.has(i));
+  if (!chans.length) chans.push(...shown);
+  const panels = [];
+
+  if (viewMode === "separate" && chans.length){
+    const gap = 10, lh = Math.max(40, (ph - gap * (chans.length - 1)) / chans.length);
+    chans.forEach((i, n) => {
+      const g = { L, T: T + n * (lh + gap), pw, ph: lh, tMin, pts, lag };
+      const f = drawPanel(x, g, [i], rng[i], { fixed: null, minPad: 0.5, ticks: Math.max(2, Math.round(lh / 38)), lw: 2, alarmInRange: false });
+      x.font = "600 12px 'Segoe UI',system-ui,sans-serif"; x.textAlign = "left"; x.fillStyle = COLORS[i]; x.fillText(names[i], L + 8, g.T + 12);
+      panels.push({ g, f, ch: [i] });
+    });
+  } else {
+    const g = { L, T, pw, ph, tMin, pts, lag };
+    const f = drawPanel(x, g, chans, rng[N], { fixed, minPad: 1, ticks: 6, lw: 2, alarmInRange: true });
+    panels.push({ g, f, ch: chans });
+  }
+  x.font = "11px 'Segoe UI',system-ui,sans-serif"; x.textBaseline = "middle"; x.textAlign = "center";
+  x.fillStyle = document.body.classList.contains("light") ? "#64748B" : "#8FA3C4";
+  for (const a of niceTicks(lag, lag + winS, 6)) x.fillText(fmtAgo(a), Math.round(L + pw - (a - lag) / winS * pw) + .5, T + ph + 16);
+  x.save(); x.translate(12, T + ph / 2); x.rotate(-Math.PI / 2); x.fillText("°C", 0, 0); x.restore();
+
+  if (hover && hover.x >= L && hover.x <= L + pw && hover.y >= T && hover.y <= T + ph && pts.length){
+    const tt = tMin + (hover.x - L) / pw * winS;
+    let k = startIdx(tt) - from; k = Math.min(Math.max(k, 0), pts.length - 1);
+    if (k > 0 && Math.abs(pts[k - 1].t - tt) < Math.abs(pts[k].t - tt)) k--;
+    const s = pts[k], px = panels[0].f.X(s.t);
+    x.strokeStyle = "#94A3B8"; x.setLineDash([4, 4]); x.beginPath(); x.moveTo(px, T); x.lineTo(px, T + ph); x.stroke(); x.setLineDash([]);
+    if (panels.length === 1){
+      const rowsV = panels[0].ch.map(i => [i, s.v[i]]);
+      const txtOf = (i, val) => `${names[i]}   ${val === null ? "--" : val.toFixed(2) + " °C"}`;
+      const bw = Math.max(128, ...rowsV.map(([i, val]) => x.measureText(txtOf(i, val)).width + 40)), bh = 24 + rowsV.length * 18, bx = px + 12 + bw < L + pw ? px + 12 : px - 12 - bw, by = T + 6;
+      x.fillStyle = "rgba(15,23,42,.92)"; x.strokeStyle = "#334155";
+      x.beginPath(); x.roundRect(bx, by, bw, bh, 8); x.fill(); x.stroke();
+      x.textAlign = "left"; x.fillStyle = "#94A3B8"; x.fillText(fmtAgo(s.t - tNow), bx + 10, by + 12);
+      rowsV.forEach(([i, val], r) => {
+        const yy = by + 30 + r * 18;
+        x.fillStyle = COLORS[i]; x.beginPath(); x.arc(bx + 14, yy, 4, 0, 7); x.fill();
+        x.fillStyle = "#F8FAFC"; x.fillText(txtOf(i, val), bx + 26, yy);
+      });
+    }
+  }
+}
+function drawSpark(i){
+  const { x, w, h } = fitCanvas(cardEls[i].cv);
+  x.clearRect(0, 0, w, h);
+  const tail = samples.slice(-300).map(s => s.v[i]), pts = tail.filter(v => v !== null);
+  if (pts.length < 2) return;
+  let lo = Math.min(...pts), hi = Math.max(...pts); const span = Math.max(hi - lo, 1), mid = (hi + lo) / 2;
+  lo = mid - span / 2; hi = mid + span / 2;
+  x.strokeStyle = visible[i] ? COLORS[i] : "#64748B"; x.lineWidth = 1.8; x.lineJoin = "round"; x.beginPath();
+  let down = false;
+  tail.forEach((v, k) => {
+    if (v === null){ down = false; return; }
+    const px = k / Math.max(tail.length - 1, 1) * w, py = 3 + (h - 6) * (1 - (v - lo) / (hi - lo));
+    down ? x.lineTo(px, py) : (x.moveTo(px, py), down = true);
+  });
+  x.stroke();
+}
+function updateCards(){
+  cardEls.forEach((c, i) => {
+    const v = last[i];
+    c.val.textContent = openCh[i] ? "No probe" : v === null ? "--" : v.toFixed(2) + "°";
+    c.val.style.fontSize = openCh[i] ? "15px" : ""; c.val.style.color = openCh[i] ? "#64748B" : "";
+    c.el.classList.toggle("hot", v !== null && alarm !== null && v > alarm);
+    c.mm.textContent = openCh[i] ? "open / unplugged" : mins[i] === null ? "min --   max --" : `min ${mins[i].toFixed(1)}   max ${maxs[i].toFixed(1)}`;
+    drawSpark(i);
+  });
+}
+function updateStatus(){
+  if (!port) return;
+  const age = arrivals.length ? performance.now() / 1000 - arrivals[arrivals.length - 1] : Infinity;
+  if (!arrivals.length) return;
+  if (age > 2) setStatus("USB · No data", "warn");
+  else if (arrivals.length > 2){
+    const hz = (arrivals.length - 1) / Math.max(arrivals[arrivals.length - 1] - arrivals[0], 1e-6);
+    setStatus(`USB · ${hz.toFixed(1)} Hz`, "ok");
+  }
+}
+let lastSlow = 0;
+function frame(ts){
+  const slow = ts - lastSlow > 500;
+  if (dirty || slow){
+    if (dirty || samples.length) drawMain();
+    if (dirty) updateCards();
+    if (slow){ updateStatus(); lastSlow = ts; if (recording) $("info").textContent = `Recording… ${rows.length} rows` + (autoHandle ? ` · auto-saving to ${autoHandle.name}` : ""); }
+    $("saveBtn").disabled = rows.length === 0; $("xlsxBtn").disabled = rows.length === 0;
+    dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+new ResizeObserver(() => { dirty = true; }).observe(plot);
+let drag = null;
+const curEnd = () => follow ? samples[samples.length - 1].t : Math.min(viewEnd, samples[samples.length - 1].t);
+plot.addEventListener("pointerdown", e => { if (!samples.length || e.button > 0) return; try { plot.setPointerCapture(e.pointerId); } catch(_){} drag = { x: e.clientX, end: curEnd(), moved: false }; });
+plot.addEventListener("pointermove", e => {
+  const r = plot.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; dirty = true;
+  if (!drag) return;
+  const dx = e.clientX - drag.x; if (Math.abs(dx) > 3) drag.moved = true; if (!drag.moved) return;
+  plot.classList.add("grabbing");
+  const pw = Math.max(1, r.width - PAD_L - PAD_R), lastT = samples[samples.length - 1].t;
+  const end = Math.min(lastT, Math.max(Math.min(lastT, samples[0].t + winS), drag.end - dx / pw * winS));
+  if (end >= lastT - 1e-6) setFollow(true); else { viewEnd = end; setFollow(false); }
+});
+const endDrag = () => { drag = null; plot.classList.remove("grabbing"); };
+plot.addEventListener("pointerup", endDrag); plot.addEventListener("pointercancel", endDrag);
+plot.addEventListener("dblclick", () => setFollow(true));
+plot.addEventListener("wheel", e => {
+  if (!samples.length) return; e.preventDefault();
+  const r = plot.getBoundingClientRect(), pw = Math.max(1, r.width - PAD_L - PAD_R);
+  const fx = Math.min(1, Math.max(0, (e.clientX - r.left - PAD_L) / pw)), lastT = samples[samples.length - 1].t;
+  const newWin = Math.min(3600, Math.max(2, winS * Math.exp(e.deltaY * 0.0015)));
+  if (!follow){ const tc = curEnd() - winS + fx * winS; viewEnd = tc - fx * newWin + newWin; if (viewEnd >= lastT) setFollow(true); }
+  winS = newWin; syncWin(); dirty = true;
+}, { passive: false });
+$("liveBtn").onclick = () => setFollow(true);
+plot.addEventListener("pointerleave", () => { hover = null; dirty = true; });
+
+/* ---------- controls ---------- */
+$("connectBtn").onclick = () => port ? disconnectUSB() : connectUSB();
+$("setBtn").onclick = () => { const o = $("settings").classList.toggle("open"); $("setBtn").classList.toggle("on", o); $("setBtn").setAttribute("aria-expanded", o); };
+$("themeBtn").onclick = () => { const l = document.body.classList.toggle("light"); $("themeBtn").textContent = l ? "🌙 Dark" : "☀ Light"; dirty = true; };
+$("tcApply").onclick = () => { tcCeil = CEIL[$("tcType").value]; if (port) sendUSB($("tcType").value); if (cloudOk()) wsSend({ cmd: "set_type " + $("tcType").value }); dirty = true; };
+$("filtApply").onclick = () => { if (port) sendUSB($("filt").value); };
+$("mapApply").onclick = () => {
+  const m = $("mapIn").value.trim();
+  if (m.length !== 6 || [...new Set(m)].sort().join("") !== "123456"){ $("info").textContent = "Channel map: digits 1–6 once."; return; }
+  sendUSB("M" + m);
+};
+$("alarm").oninput = e => { const v = parseFloat(e.target.value); alarm = Number.isFinite(v) ? v : null; dirty = true; };
+$("alarm").addEventListener("change", () => {
+  if (alarm !== null && alarm >= 0 && alarm <= 1800){
+    if (port) sendUSB("A" + alarm);
+    if (cloudOk()) wsSend({ cmd: "set_alarm " + alarm });
+  }
+});
+$("view").onchange = e => { viewMode = e.target.value; $("scale").style.display = viewMode === "separate" ? "none" : ""; applyScale(); };
+$("win").onchange = e => { if (e.target.value === "custom") return; winS = +e.target.value; dirty = true; };
+function applyScale(){
+  const f = $("scale").value === "fixed"; $("fixedBox").classList.toggle("open", f && viewMode === "combined");
+  const lo = parseFloat($("ymin").value), hi = parseFloat($("ymax").value);
+  fixed = viewMode === "combined" && f && Number.isFinite(lo) && Number.isFinite(hi) ? [lo, Math.max(hi, lo + 1)] : null; dirty = true;
+}
+["scale", "ymin", "ymax"].forEach(id => $(id).addEventListener("input", applyScale));
+
+/* ---------- AI Command Deck ---------- */
+document.querySelectorAll("[data-cmd]").forEach(btn => {
+  btn.onclick = () => wsSend({ cmd: btn.dataset.cmd });
+});
+$("espMuteBtn").onclick = () => wsSend({ cmd: "set_buzzer " + (espMuted ? "0" : "1") });
+$("moodPick").onchange = () => wsSend({ cmd: "emo " + $("moodPick").value });
+$("bannerSend").onclick = () => { const t = $("bannerIn").value.trim(); if (t){ wsSend({ cmd: "banner " + t }); $("bannerIn").value = ""; } };
+$("voiceSel").onchange = () => wsSend({ voice: $("voiceSel").value });
+$("volRange").oninput = () => $("volNum").textContent = $("volRange").value;
+$("volRange").onchange = () => wsSend({ volume: +$("volRange").value });
+function sendAsk(){
+  const q = $("askIn").value.trim(); if (!q || !cloudOk()) return;
+  appendLog("You: " + q);
+  wsSend({ ask: q });
+  $("askIn").value = "";
+}
+$("askSend").onclick = sendAsk;
+$("askIn").onkeydown = e => { if (e.key === "Enter") sendAsk(); };
+$("noteAdd").onclick = () => { const t = $("noteIn").value.trim(); if (t && cloudOk()){ wsSend({ add_note: t }); $("noteIn").value = ""; } };
+
+/* ---------- Recording / Export ---------- */
+$("recBtn").onclick = async () => {
+  if (!recording){
+    if ($("autoSave").checked) await startAuto();
+    rows = []; autoWritten = 0; recording = true; $("recBtn").textContent = "■ Stop";
+  } else {
+    recording = false; $("recBtn").textContent = "● Record";
+    await stopAuto();
+    $("info").textContent = `Recording stopped: ${rows.length} rows.`;
+  }
+  dirty = true;
+};
+$("saveBtn").onclick = () => {
+  if (!rows.length) return;
+  const base = parseFloat(rows[0][1]), csv = "\uFEFF" + [csvHeader(), ...rows.map((r, i) => csvLine(r, i, base))].join("\r\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `thermocouple_log_${stamp()}.csv`; document.body.appendChild(a); a.click(); a.remove();
+};
+
+const crcTable = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b){ let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipStore(files){
+  const enc = new TextEncoder(), parts = [], central = []; let offset = 0;
+  for (const f of files){
+    const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(lh.buffer), name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(14, 0x21, true);
+    ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name); offset += 30 + name.length + size;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0), end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  const all = [...parts, ...central, new Uint8Array(end.buffer)], out = new Uint8Array(all.reduce((a, b) => a + b.length, 0)); let o = 0;
+  for (const a of all){ out.set(a, o); o += a.length; }
+  return out;
+}
+function colName(i){ return String.fromCharCode(65 + i); }
+function buildXlsx(){
+  const enc = new TextEncoder(), esc = x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const hex = COLORS.map(c => c.slice(1).toUpperCase());
+  const tint = hex.map(h => [0, 2, 4].map(k => Math.round(parseInt(h.substr(k, 2), 16) + (255 - parseInt(h.substr(k, 2), 16)) * 0.86).toString(16).padStart(2, "0")).join("").toUpperCase());
+  const first = 5, last = rows.length + first - 1, base = parseFloat(rows[0][1]);
+  const str = (ref, text, st) => `<c r="${ref}" t="inlineStr" s="${st}"><is><t>${esc(text)}</t></is></c>`;
+  const stats = Array.from({ length: N }, () => ({ n: 0, sum: 0, min: Infinity, max: -Infinity }));
+  const wid = names.map(n => Math.max(15, n.length + 9));
+  const NS = `xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+  const XH = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`;
+  const L = [`<row r="1" ht="26" customHeight="1">${str("A1", "6-Channel Thermocouple Logger", 17)}</row>`,
+             `<row r="2">${str("A2", `Recorded ${fmtLocal(rows[0][0]).slice(0, 19)} | ${rows.length} readings`, 18)}</row>`,
+             `<row r="4" ht="30" customHeight="1">${str("A4", "Time", 1)}${str("B4", "Elapsed (s)", 1)}${str("C4", "PC time (s)", 1)}${names.map((n, k) => str(`${colName(3 + k)}4`, `${n} (°C)`, 2 + k)).join("")}</row>`];
+  rows.forEach((r, i) => {
+    const rn = i + first; let x = `<row r="${rn}">${str(`A${rn}`, fmtLocal(r[0]), 8)}<c r="B${rn}" s="9"><v>${(i * 0.1).toFixed(1)}</v></c><c r="C${rn}" s="10"><v>${(parseFloat(r[1]) - base).toFixed(3)}</v></c>`;
+    for (let k = 0; k < N; k++){
+      const v = r[2 + k], ref = `${colName(3 + k)}${rn}`;
+      if (v === "") x += `<c r="${ref}" s="${11 + k}"/>`;
+      else { const f = parseFloat(v), st = stats[k]; st.n++; st.sum += f; st.min = Math.min(st.min, f); st.max = Math.max(st.max, f); x += `<c r="${ref}" s="${11 + k}"><v>${v}</v></c>`; }
+    }
+    L.push(x + `</row>`);
+  });
+  const logSheet = `${XH}<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0" tabSelected="1"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="28" customWidth="1"/><col min="2" max="3" width="17" customWidth="1"/>${wid.map((w, k) => `<col min="${4 + k}" max="${4 + k}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${L.join("")}</sheetData><autoFilter ref="A4:I${last}"/></worksheet>`;
+  const bd = `<border><left style="thin"><color rgb="FFD6DCE5"/></left><right style="thin"><color rgb="FFD6DCE5"/></right><top style="thin"><color rgb="FFD6DCE5"/></top><bottom style="thin"><color rgb="FFD6DCE5"/></bottom><diagonal/></border>`;
+  const fill = h => `<fill><patternFill patternType="solid"><fgColor rgb="FF${h}"/><bgColor indexed="64"/></patternFill></fill>`;
+  const fills = [`<fill><patternFill patternType="none"/></fill>`, `<fill><patternFill patternType="gray125"/></fill>`, fill("1E293B"), ...hex.map(fill), ...tint.map(fill), fill("F1F5F9")];
+  const xf = (nf, font, fl, b, h) => `<xf numFmtId="${nf}" fontId="${font}" fillId="${fl}" borderId="${b}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${h}" vertical="center"/></xf>`;
+  const xfs = [xf(0, 0, 0, 0, "left"), xf(0, 1, 2, 1, "center"), ...hex.map((_, k) => xf(0, 1, 3 + k, 1, "center")), xf(0, 0, 15, 1, "left"), xf(164, 0, 15, 1, "center"), xf(165, 0, 15, 1, "center"), ...hex.map((_, k) => xf(2, 0, 9 + k, 1, "center")), xf(0, 2, 0, 0, "left"), xf(0, 3, 0, 0, "left")];
+  const styles = `${XH}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="165" formatCode="0.000"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="18"/><color rgb="FF1E293B"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF64748B"/><name val="Calibri"/></font></fonts><fills count="${fills.length}">${fills.join("")}</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${bd}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs></styleSheet>`;
+  const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", PK = "http://schemas.openxmlformats.org/package/2006/relationships";
+  return zipStore([
+    ["[Content_Types].xml", `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`],
+    ["_rels/.rels", `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `${XH}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets><sheet name="Log" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${R}/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/styles.xml", styles],
+    ["xl/worksheets/sheet1.xml", logSheet]
+  ].map(([name, text]) => ({ name, data: enc.encode(text) })));
+}
+$("xlsxBtn").onclick = () => {
+  if (!rows.length) return;
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buildXlsx()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  a.download = `thermocouple_log_${stamp()}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+};
+$("clearBtn").onclick = () => {
+  if (autoHandle) stopAuto(); setFollow(true);
+  samples.length = 0; arrivals.length = 0; rows = []; recording = false; $("recBtn").textContent = "● Record";
+  last = Array(N).fill(null); mins = Array(N).fill(null); maxs = Array(N).fill(null); t0 = performance.now() / 1000;
+  rng.forEach(r => r.init = false); openCh.fill(false); dirty = true;
+};
+window.addEventListener("pointerdown", ensureAudio);
+$("soundBtn").onclick = () => { soundOn = !soundOn; store.set("sound", soundOn); updateSoundBtn(); if (soundOn){ ensureAudio(); beep(1); } };
+updateSoundBtn();
+if (!("showSaveFilePicker" in window)) $("autoSave").disabled = true;
+if ($("cloudKey").value) connectCloud();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
