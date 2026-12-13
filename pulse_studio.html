@@ -10,11 +10,12 @@
     --accent:#2563EB; --accent-d:#1D4ED8; --danger:#DC2626; --ok:#16A34A; --warn:#D97706; --cyan:#0284C7;
   }
   *{box-sizing:border-box}
-  html,body{margin:0;height:100%}
-  body{background:var(--bg);color:var(--text);font:13.5px/1.4 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
-       display:flex;flex-direction:column;padding:14px 16px;gap:10px;min-height:100vh}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--text);font:13px/1.35 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+       display:flex;flex-direction:column;padding:10px 14px;gap:8px;min-height:100vh}
+  @media (min-width:1081px){body{height:100vh;overflow:hidden}}
   button,select,input{font:inherit;color:inherit}
-  button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 12px;height:34px;cursor:pointer;transition:.12s}
+  button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 11px;height:32px;cursor:pointer;transition:.12s}
   button:hover:not(:disabled){border-color:var(--accent)}
   button:disabled{opacity:.45;cursor:default}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
@@ -23,70 +24,71 @@
   button.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
   button.rec{color:var(--danger);font-weight:600}
   button.on{border-color:var(--accent);background:#EFF6FF}
-  button.sm{height:28px;padding:0 9px;font-size:12px;border-radius:6px}
-  select,input{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 9px;height:34px}
-  input[type=number]{width:86px}
-  input.map{width:92px;letter-spacing:.12em}
+  button.sm{height:26px;padding:0 8px;font-size:11.5px;border-radius:6px}
+  select,input{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 8px;height:32px}
+  input[type=number]{width:80px}
+  input.map{width:88px;letter-spacing:.12em}
 
-  .bar{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
-  .bar h1{font-size:17px;margin:0 8px 0 0;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:6px}
-  .badge{font-size:11px;padding:2px 7px;border-radius:99px;background:#DBEAFE;color:var(--accent);font-weight:700}
+  .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-shrink:0}
+  .bar h1{font-size:16px;margin:0 6px 0 0;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:6px}
+  .badge{font-size:10.5px;padding:2px 7px;border-radius:99px;background:#DBEAFE;color:var(--accent);font-weight:700}
   .spacer{flex:1}
-  .status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;min-width:130px}
-  .dot{width:9px;height:9px;border-radius:50%;background:#94A3B8}
+  .status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;min-width:120px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#94A3B8}
   .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--danger)}
 
-  .panel-row{display:none;flex-wrap:wrap;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;color:var(--muted)}
+  .panel-row{display:none;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;color:var(--muted);flex-shrink:0}
   .panel-row.open{display:flex}
   .grp{display:flex;align-items:center;gap:6px}
 
-  .main-grid{display:grid;grid-template-columns:1fr 340px;gap:12px;flex:1;min-height:420px}
-  @media (max-width:1080px){.main-grid{grid-template-columns:1fr}}
+  .main-grid{display:grid;grid-template-columns:1fr 330px;gap:10px;flex:1;min-height:0}
+  @media (max-width:1080px){.main-grid{grid-template-columns:1fr;min-height:auto}}
 
-  .left-col{display:flex;flex-direction:column;gap:10px;min-width:0}
-  .graph{background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;flex:1;min-height:300px;transition:border-color .15s}
+  .left-col{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0;height:100%}
+  .graph{background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:8px 10px 6px;display:flex;flex-direction:column;gap:5px;flex:1;min-height:170px;transition:border-color .15s}
   .graph.active{border-color:var(--accent)}
-  .ghead{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
-  .ghead h2{font-size:14px;margin:0;font-weight:600}
-  .ghead label{color:var(--muted);display:flex;align-items:center;gap:5px}
-  #fixedBox{display:none;gap:6px}
+  .ghead{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-shrink:0}
+  .ghead h2{font-size:13.5px;margin:0;font-weight:600}
+  .ghead label{color:var(--muted);display:flex;align-items:center;gap:4px}
+  #fixedBox{display:none;gap:5px}
   #fixedBox.open{display:flex}
-  .canvaswrap{position:relative;flex:1;min-height:240px}
+  .canvaswrap{position:relative;flex:1;min-height:130px}
   #plot{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
   #plot.grabbing{cursor:grabbing}
-  #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:20px;pointer-events:none}
+  #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:16px;pointer-events:none}
 
-  .cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+  .cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;flex-shrink:0}
   @media (max-width:1280px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
   @media (max-width:560px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
-  .ch{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;padding:8px 11px 6px;cursor:pointer;user-select:none;text-align:left;height:auto;display:block;width:100%}
+  .ch{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;padding:6px 10px 5px;cursor:pointer;user-select:none;text-align:left;height:auto;display:block;width:100%}
   .ch.off{opacity:.45}
-  .ch .name{display:flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px}
-  .ch .name i{width:9px;height:9px;border-radius:50%;background:var(--c);display:inline-block}
-  .ch .val{font-size:23px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .ch .name{display:flex;align-items:center;gap:5px;font-weight:600;font-size:12px}
+  .ch .name i{width:8px;height:8px;border-radius:50%;background:var(--c);display:inline-block;flex-shrink:0}
+  .ch .name .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ch .val{font-size:20px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.2}
   .ch.hot .val{color:var(--danger)}
-  .ch .mm{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
-  .ch canvas{width:100%;height:38px;display:block;margin-top:3px}
+  .ch .mm{color:var(--muted);font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ch canvas{width:100%;height:28px;display:block;margin-top:2px}
 
-  .ai-side{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
-  .oled-box{background:#020611;border:2px solid #CBD5E1;border-radius:12px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:4px}
-  #eyes{width:100%;aspect-ratio:2/1;display:block}
-  .oled-meta{display:flex;width:100%;justify-content:space-between;font-size:11px;color:#38BDF8;font-family:ui-monospace,monospace}
+  .ai-side{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:7px;min-width:0;min-height:0;height:100%;overflow-y:auto}
+  .oled-box{background:#020611;border:2px solid #CBD5E1;border-radius:10px;padding:6px 8px;display:flex;flex-direction:column;align-items:center;gap:3px;flex-shrink:0}
+  #eyes{width:210px;max-width:100%;aspect-ratio:2/1;display:block}
+  .oled-meta{display:flex;width:100%;justify-content:space-between;font-size:10.5px;color:#38BDF8;font-family:ui-monospace,monospace}
 
-  .sec-title{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-top:2px}
-  .btn-row{display:flex;flex-wrap:wrap;gap:5px}
-  .chat-log{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px;height:130px;overflow-y:auto;font-size:12px;white-space:pre-wrap}
-  .notes-list{max-height:88px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
-  .note-item{display:flex;align-items:center;justify-content:space-between;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px}
-  .note-item button{height:22px;padding:0 6px;font-size:11px}
+  .sec-title{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);flex-shrink:0}
+  .btn-row{display:flex;flex-wrap:wrap;gap:4px;flex-shrink:0}
+  .chat-log{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:6px 8px;min-height:76px;flex:1;overflow-y:auto;font-size:11.5px;white-space:pre-wrap}
+  .notes-list{max-height:66px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;flex-shrink:0}
+  .note-item{display:flex;align-items:center;justify-content:space-between;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:3px 7px;font-size:11.5px}
+  .note-item button{height:20px;padding:0 6px;font-size:11px}
 
   .names{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
-  .names input{width:112px;border-left:4px solid var(--c)}
-  .info{color:var(--muted);font-size:12px;min-height:18px}
-  .hint{color:var(--muted);font-size:11.5px}
+  .names input{width:108px;border-left:4px solid var(--c)}
+  .info{color:var(--muted);font-size:11.5px;min-height:16px;flex-shrink:0}
+  .hint{color:var(--muted);font-size:11px}
   .chk{display:flex;align-items:center;gap:5px;color:var(--muted);cursor:pointer;user-select:none}
-  .chk input{width:15px;height:15px;padding:0;margin:0}
-  .warnbox{background:#FEF3C7;color:#78350F;border:1px solid #FCD34D;border-radius:10px;padding:10px 14px;display:none}
+  .chk input{width:14px;height:14px;padding:0;margin:0}
+  .warnbox{background:#FEF3C7;color:#78350F;border:1px solid #FCD34D;border-radius:10px;padding:8px 12px;display:none;flex-shrink:0}
   .warnbox.show{display:block}
 </style>
 </head>
@@ -112,8 +114,8 @@
 </div>
 
 <div class="panel-row" id="cloudBar">
-  <div class="grp">Cloud Host <input id="cloudHost" value="kelvin-sakib.onrender.com" style="width:210px"></div>
-  <div class="grp">Access Key <input id="cloudKey" type="password" placeholder="KELVIN_KEY" style="width:150px"></div>
+  <div class="grp">Cloud Host <input id="cloudHost" value="kelvin-sakib.onrender.com" style="width:200px"></div>
+  <div class="grp">Access Key <input id="cloudKey" type="password" placeholder="KELVIN_KEY" style="width:145px"></div>
   <button class="cloud" id="cloudGo">Connect Now</button>
   <button id="cloudBk" disabled>Cloud Backup JSON</button>
   <span class="hint" id="cloudState">Disconnected</span>
@@ -135,10 +137,10 @@
         <span class="hint">Click graph to zoom · drag = pan · double-click = live</span>
         <button id="liveBtn" class="primary sm" style="display:none">Back to live</button>
         <div class="spacer"></div>
-        <select id="view"><option value="combined">Combined</option><option value="separate">Separate lanes</option></select>
-        <select id="scale"><option value="auto">Auto scale</option><option value="fixed">Fixed</option></select>
-        <span id="fixedBox"><label>min <input type="number" id="ymin" value="0"></label><label>max <input type="number" id="ymax" value="200"></label></span>
-        <select id="win">
+        <select id="view" style="height:28px"><option value="combined">Combined</option><option value="separate">Separate lanes</option></select>
+        <select id="scale" style="height:28px"><option value="auto">Auto scale</option><option value="fixed">Fixed</option></select>
+        <span id="fixedBox"><label>min <input type="number" id="ymin" value="0" style="height:28px"></label><label>max <input type="number" id="ymax" value="200" style="height:28px"></label></span>
+        <select id="win" style="height:28px">
           <option value="10">10 s</option><option value="30" selected>30 s</option>
           <option value="60">1 min</option><option value="300">5 min</option><option value="600">10 min</option><option value="custom" disabled>Custom</option>
         </select>
@@ -173,19 +175,19 @@
       <button class="sm" data-cmd="screen data">OLED Data</button>
     </div>
     <div class="btn-row">
-      <select id="moodPick" style="flex:1;height:28px;font-size:12px">
+      <select id="moodPick" style="width:112px;height:26px;font-size:11.5px">
         <option value="neutral">Mood: Neutral</option><option value="happy">Happy</option>
         <option value="excited">Excited</option><option value="love">Love</option>
         <option value="surprised">Surprised</option><option value="angry">Angry</option>
         <option value="sad">Sad</option><option value="sleepy">Sleepy</option>
       </select>
-      <input id="bannerIn" placeholder="OLED banner text..." maxlength="22" style="flex:1.2;height:28px;font-size:12px">
+      <input id="bannerIn" placeholder="OLED banner..." maxlength="22" style="flex:1;min-width:80px;height:26px;font-size:11.5px">
       <button class="sm" id="bannerSend">Show</button>
     </div>
 
     <div class="sec-title">Voice &amp; Volume</div>
     <div class="btn-row" style="align-items:center">
-      <select id="voiceSel" style="flex:1;height:30px;font-size:12px">
+      <select id="voiceSel" style="flex:1;height:28px;font-size:11.5px">
         <option value="en-US-AriaNeural">Aria (US F)</option><option value="en-US-AvaNeural">Ava (US F)</option>
         <option value="en-US-EmmaNeural">Emma (US F)</option><option value="en-US-JennyNeural">Jenny (US F)</option>
         <option value="en-US-AnaNeural">Ana (US Playful)</option><option value="en-US-AndrewNeural">Andrew (US M)</option>
@@ -193,21 +195,21 @@
         <option value="en-IN-NeerjaNeural">Neerja (IN F)</option><option value="en-IN-PrabhatNeural">Prabhat (IN M)</option>
         <option value="en-GB-SoniaNeural">Sonia (UK F)</option><option value="en-GB-RyanNeural">Ryan (UK M)</option>
       </select>
-      <span class="hint" style="min-width:40px;text-align:right"><b id="volNum">65</b>%</span>
+      <span class="hint" style="min-width:34px;text-align:right"><b id="volNum">65</b>%</span>
     </div>
-    <input id="volRange" type="range" min="0" max="100" value="65" style="height:22px;padding:0">
+    <input id="volRange" type="range" min="0" max="100" value="65" style="height:18px;padding:0;flex-shrink:0">
 
     <div class="sec-title">Ask Pulse (Voice + Chat Sync)</div>
     <div class="chat-log" id="chatLog"></div>
     <div class="btn-row">
-      <input id="askIn" placeholder="Ask Pulse or command it..." style="flex:1;height:32px">
-      <button class="primary sm" id="askSend" style="height:32px">Send</button>
+      <input id="askIn" placeholder="Ask Pulse or command it..." style="flex:1;height:28px;font-size:12px">
+      <button class="primary sm" id="askSend" style="height:28px">Send</button>
     </div>
 
     <div class="sec-title">Remembered Notes</div>
     <div class="notes-list" id="notesList"></div>
     <div class="btn-row">
-      <input id="noteIn" placeholder="Add note to remember..." style="flex:1;height:28px;font-size:12px">
+      <input id="noteIn" placeholder="Add note to remember..." style="flex:1;height:26px;font-size:11.5px">
       <button class="sm" id="noteAdd">Save</button>
     </div>
   </aside>
@@ -302,14 +304,14 @@ function ingestTemps(v){
     openCh[i] = !ok;
     return ok ? x : null;
   });
-  const now = performance.now() / 1000, t = now - t0;
-  samples.push({ t, v }); if (samples.length > MAXS) samples.splice(0, 2000);
+  const now = performance.now() / 1000, t = now - t0, iso = new Date().toISOString();
+  samples.push({ t, iso, v }); if (samples.length > MAXS) samples.splice(0, 2000);
   arrivals.push(now); if (arrivals.length > 21) arrivals.shift();
   v.forEach((x, i) => {
     last[i] = x;
     if (x !== null){ mins[i] = mins[i] === null ? x : Math.min(mins[i], x); maxs[i] = maxs[i] === null ? x : Math.max(maxs[i], x); }
   });
-  if (recording) rows.push([new Date().toISOString(), t.toFixed(3), ...v.map(x => x === null ? "" : x.toFixed(3))]);
+  if (recording) rows.push([iso, t.toFixed(3), ...v.map(x => x === null ? "" : x.toFixed(3))]);
   checkAlarm(now);
   dirty = true;
 }
@@ -585,12 +587,17 @@ function checkAlarm(now){
 function updateSoundBtn(){ $("soundBtn").textContent = soundOn ? "🔔 Sound on" : "🔕 Sound off"; $("soundBtn").classList.toggle("on", soundOn); }
 
 /* ---------- CSV + Excel export ---------- */
+function activeRows(){
+  if (rows.length) return rows;
+  return samples.map(s => [s.iso, s.t.toFixed(3), ...s.v.map(x => x === null ? "" : x.toFixed(3))]);
+}
 function csvq(x){ return /[",\r\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }
 function csvHeader(){ return ["Time", "Elapsed_s", "PC_time_s", ...names.map(n => csvq(n + "_C"))].join(","); }
 const fmtLocal = iso => { const d = new Date(iso), p = (n, w = 2) => String(n).padStart(w, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`; };
 function csvLine(r, i, base){
-  return [fmtLocal(r[0]), (i * 0.1).toFixed(1), (parseFloat(r[1]) - base).toFixed(3), ...r.slice(2).map(v => v === "" ? "" : parseFloat(v).toFixed(2))].join(",");
+  const el = (parseFloat(r[1]) - base).toFixed(3);
+  return [fmtLocal(r[0]), el, el, ...r.slice(2).map(v => v === "" ? "" : parseFloat(v).toFixed(2))].join(",");
 }
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
 async function startAuto(){
@@ -688,7 +695,7 @@ function drawPanel(x, g, chans, r, o){
 function drawMain(){
   const { x, w, h } = fitCanvas(plot);
   x.clearRect(0, 0, w, h);
-  const L = PAD_L, R = PAD_R, T = 10, B = 30, pw = w - L - R, ph = h - T - B;
+  const L = PAD_L, R = PAD_R, T = 10, B = 28, pw = w - L - R, ph = h - T - B;
   $("empty").style.display = samples.length ? "none" : "flex";
   if (!samples.length) return;
 
@@ -703,7 +710,7 @@ function drawMain(){
   const panels = [];
 
   if (viewMode === "separate" && chans.length){
-    const gap = 10, lh = Math.max(40, (ph - gap * (chans.length - 1)) / chans.length);
+    const gap = 10, lh = Math.max(36, (ph - gap * (chans.length - 1)) / chans.length);
     chans.forEach((i, n) => {
       const g = { L, T: T + n * (lh + gap), pw, ph: lh, tMin, pts, lag };
       const f = drawPanel(x, g, [i], rng[i], { fixed: null, minPad: 0.5, ticks: Math.max(2, Math.round(lh / 38)), lw: 2, alarmInRange: false });
@@ -717,7 +724,7 @@ function drawMain(){
   }
   x.font = "11px 'Segoe UI',system-ui,sans-serif"; x.textBaseline = "middle"; x.textAlign = "center";
   x.fillStyle = "#64748B";
-  for (const a of niceTicks(lag, lag + winS, 6)) x.fillText(fmtAgo(a), Math.round(L + pw - (a - lag) / winS * pw) + .5, T + ph + 16);
+  for (const a of niceTicks(lag, lag + winS, 6)) x.fillText(fmtAgo(a), Math.round(L + pw - (a - lag) / winS * pw) + .5, T + ph + 15);
   x.save(); x.translate(12, T + ph / 2); x.rotate(-Math.PI / 2); x.fillText("°C", 0, 0); x.restore();
 
   if (hover && hover.x >= L && hover.x <= L + pw && hover.y >= T && hover.y <= T + ph && pts.length){
@@ -761,7 +768,7 @@ function updateCards(){
   cardEls.forEach((c, i) => {
     const v = last[i];
     c.val.textContent = openCh[i] ? "No probe" : v === null ? "--" : v.toFixed(2) + "°";
-    c.val.style.fontSize = openCh[i] ? "15px" : ""; c.val.style.color = openCh[i] ? "#94A3B8" : "";
+    c.val.style.fontSize = openCh[i] ? "14px" : ""; c.val.style.color = openCh[i] ? "#94A3B8" : "";
     c.el.classList.toggle("hot", v !== null && alarm !== null && v > alarm);
     c.mm.textContent = openCh[i] ? "open / unplugged" : mins[i] === null ? "min --   max --" : `min ${mins[i].toFixed(1)}   max ${maxs[i].toFixed(1)}`;
     drawSpark(i);
@@ -773,7 +780,7 @@ function updateStatus(){
   if (!arrivals.length) return;
   if (age > 2) setStatus("USB · No data", "warn");
   else if (arrivals.length > 2){
-    const hz = (arrivals.length - 1) / Math.max(arrivals.length - 1 ? arrivals[arrivals.length - 1] - arrivals[0] : 1, 1e-6);
+    const hz = (arrivals.length - 1) / Math.max(arrivals[arrivals.length - 1] - arrivals[0], 1e-6);
     setStatus(`USB · ${hz.toFixed(1)} Hz`, "ok");
   }
 }
@@ -784,7 +791,8 @@ function frame(ts){
     if (dirty || samples.length) drawMain();
     if (dirty) updateCards();
     if (slow){ updateStatus(); lastSlow = ts; if (recording) $("info").textContent = `Recording… ${rows.length} rows` + (autoHandle ? ` · auto-saving to ${autoHandle.name}` : ""); }
-    $("saveBtn").disabled = rows.length === 0; $("xlsxBtn").disabled = rows.length === 0;
+    const hasExport = rows.length > 0 || samples.length > 0;
+    $("saveBtn").disabled = !hasExport; $("xlsxBtn").disabled = !hasExport;
     dirty = false;
   }
   requestAnimationFrame(frame);
@@ -883,10 +891,11 @@ $("recBtn").onclick = async () => {
   dirty = true;
 };
 $("saveBtn").onclick = () => {
-  if (!rows.length) return;
-  const base = parseFloat(rows[0][1]), csv = "\uFEFF" + [csvHeader(), ...rows.map((r, i) => csvLine(r, i, base))].join("\r\n");
+  const rs = activeRows(); if (!rs.length) return;
+  const base = parseFloat(rs[0][1]), csv = "\uFEFF" + [csvHeader(), ...rs.map((r, i) => csvLine(r, i, base))].join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   a.download = `thermocouple_log_${stamp()}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  $("info").textContent = `Saved ${rs.length} CSV rows.`;
 };
 
 const crcTable = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -912,21 +921,25 @@ function zipStore(files){
   return out;
 }
 function colName(i){ return String.fromCharCode(65 + i); }
-function buildXlsx(){
+function buildXlsx(rs){
   const enc = new TextEncoder(), esc = x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const hex = COLORS.map(c => c.slice(1).toUpperCase());
   const tint = hex.map(h => [0, 2, 4].map(k => Math.round(parseInt(h.substr(k, 2), 16) + (255 - parseInt(h.substr(k, 2), 16)) * 0.86).toString(16).padStart(2, "0")).join("").toUpperCase());
-  const first = 5, last = rows.length + first - 1, base = parseFloat(rows[0][1]);
+  const first = 5, last = rs.length + first - 1, base = parseFloat(rs[0][1]);
   const str = (ref, text, st) => `<c r="${ref}" t="inlineStr" s="${st}"><is><t>${esc(text)}</t></is></c>`;
   const stats = Array.from({ length: N }, () => ({ n: 0, sum: 0, min: Infinity, max: -Infinity }));
   const wid = names.map(n => Math.max(15, n.length + 9));
   const NS = `xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
   const XH = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`;
-  const L = [`<row r="1" ht="26" customHeight="1">${str("A1", "6-Channel Thermocouple Logger", 17)}</row>`,
-             `<row r="2">${str("A2", `Recorded ${fmtLocal(rows[0][0]).slice(0, 19)} | ${rows.length} readings`, 18)}</row>`,
-             `<row r="4" ht="30" customHeight="1">${str("A4", "Time", 1)}${str("B4", "Elapsed (s)", 1)}${str("C4", "PC time (s)", 1)}${names.map((n, k) => str(`${colName(3 + k)}4`, `${n} (°C)`, 2 + k)).join("")}</row>`];
-  rows.forEach((r, i) => {
-    const rn = i + first; let x = `<row r="${rn}">${str(`A${rn}`, fmtLocal(r[0]), 8)}<c r="B${rn}" s="9"><v>${(i * 0.1).toFixed(1)}</v></c><c r="C${rn}" s="10"><v>${(parseFloat(r[1]) - base).toFixed(3)}</v></c>`;
+
+  const L = [
+    `<row r="1" ht="26" customHeight="1">${str("A1", "6-Channel Thermocouple Logger", 17)}</row>`,
+    `<row r="2">${str("A2", `Recorded ${fmtLocal(rs[0][0]).slice(0, 19)} | ${rs.length} readings | temperatures in °C`, 18)}</row>`,
+    `<row r="4" ht="30" customHeight="1">${str("A4", "Time", 1)}${str("B4", "Elapsed (s)", 1)}${str("C4", "PC time (s)", 1)}${names.map((n, k) => str(`${colName(3 + k)}4`, `${n} (°C)`, 2 + k)).join("")}</row>`
+  ];
+  rs.forEach((r, i) => {
+    const rn = i + first, el = (parseFloat(r[1]) - base).toFixed(3);
+    let x = `<row r="${rn}">${str(`A${rn}`, fmtLocal(r[0]), 8)}<c r="B${rn}" s="9"><v>${el}</v></c><c r="C${rn}" s="10"><v>${el}</v></c>`;
     for (let k = 0; k < N; k++){
       const v = r[2 + k], ref = `${colName(3 + k)}${rn}`;
       if (v === "") x += `<c r="${ref}" s="${11 + k}"/>`;
@@ -934,27 +947,74 @@ function buildXlsx(){
     }
     L.push(x + `</row>`);
   });
-  const logSheet = `${XH}<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0" tabSelected="1"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="28" customWidth="1"/><col min="2" max="3" width="17" customWidth="1"/>${wid.map((w, k) => `<col min="${4 + k}" max="${4 + k}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${L.join("")}</sheetData><autoFilter ref="A4:I${last}"/></worksheet>`;
+  const logSheet = `${XH}<worksheet ${NS}><sheetPr><tabColor rgb="FF1E293B"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0" tabSelected="1"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="28" customWidth="1"/><col min="2" max="3" width="17" customWidth="1"/>${wid.map((w, k) => `<col min="${4 + k}" max="${4 + k}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${L.join("")}</sheetData><autoFilter ref="A4:I${last}"/></worksheet>`;
+
+  const dur = Math.max(0, parseFloat(rs[rs.length - 1][1]) - base);
+  const S = [
+    `<row r="1" ht="26" customHeight="1">${str("A1", "Summary", 17)}</row>`,
+    `<row r="3">${str("A3", "Started", 19)}${str("B3", fmtLocal(rs[0][0]).slice(0, 19), 20)}</row>`,
+    `<row r="4">${str("A4", "Total readings", 19)}<c r="B4" s="21"><f>COUNTA(Log!A${first}:A${last})</f><v>${rs.length}</v></c></row>`,
+    `<row r="5">${str("A5", "Duration (s)", 19)}<c r="B5" s="22"><f>MAX(Log!B${first}:B${last})</f><v>${dur.toFixed(1)}</v></c></row>`,
+    `<row r="7" ht="22" customHeight="1">${str("A7", "Channel", 1)}${str("B7", "Min (°C)", 1)}${str("C7", "Max (°C)", 1)}${str("D7", "Average (°C)", 1)}${str("E7", "Readings", 1)}</row>`
+  ];
+  for (let k = 0; k < N; k++){
+    const rn = 8 + k, c = colName(3 + k), rg = `Log!${c}${first}:${c}${last}`, st = stats[k], has = st.n > 0;
+    const cell = (col, fn, val) => has ? `<c r="${col}${rn}" s="${23 + k}"><f>${fn}(${rg})</f><v>${val}</v></c>` : `<c r="${col}${rn}" s="${23 + k}" t="str"><f>IF(COUNT(${rg})=0,"No probe",${fn}(${rg}))</f><v>No probe</v></c>`;
+    S.push(`<row r="${rn}">${str(`A${rn}`, names[k], 2 + k)}${cell("B", "MIN", st.min)}${cell("C", "MAX", st.max)}${cell("D", "AVERAGE", (st.sum / (st.n || 1)))}<c r="E${rn}" s="${29 + k}"><f>COUNT(${rg})</f><v>${st.n}</v></c></row>`);
+  }
+  const sw = Math.max(18, ...names.map(n => n.length + 6));
+  const sumSheet = `${XH}<worksheet ${NS}><sheetPr><tabColor rgb="FF2563EB"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="${sw}" customWidth="1"/><col min="2" max="5" width="16" customWidth="1"/></cols><sheetData>${S.join("")}</sheetData></worksheet>`;
+
+  const chs = stats.map((st, k) => st.n ? k : -1).filter(k => k >= 0);
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const ttl = (text, sz, bold) => `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="${sz}" b="${bold}"/></a:pPr><a:r><a:rPr lang="en-US" sz="${sz}" b="${bold}"/><a:t>${esc(text)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`;
+  const ser = chs.map((k, n) => {
+    const c = colName(3 + k);
+    return `<c:ser><c:idx val="${n}"/><c:order val="${n}"/><c:tx><c:strRef><c:f>Log!$${c}$4</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${esc(names[k])} (°C)</c:v></c:pt></c:strCache></c:strRef></c:tx><c:spPr><a:ln w="19050" cap="rnd"><a:solidFill><a:srgbClr val="${hex[k]}"/></a:solidFill><a:round/></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker><c:xVal><c:numRef><c:f>Log!$B$${first}:$B$${last}</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Log!$${c}$${first}:$${c}$${last}</c:f></c:numRef></c:yVal><c:smooth val="0"/></c:ser>`;
+  }).join("");
+  const axTail = `<c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>`;
+  const chartXml = `${XH}<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="${A}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>${ttl("Temperature vs Time", 1600, 1)}<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${ser}<c:axId val="111"/><c:axId val="222"/></c:scatterChart><c:valAx><c:axId val="111"/><c:scaling><c:orientation val="minMax"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>${ttl("Time (s)", 1000, 0)}<c:numFmt formatCode="0" sourceLinked="0"/>${axTail}<c:crossAx val="222"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx><c:valAx><c:axId val="222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E3E8EF"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>${ttl("Temperature (°C)", 1000, 0)}<c:numFmt formatCode="0" sourceLinked="0"/>${axTail}<c:crossAx val="111"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
+  const drawingXml = `${XH}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${A}"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>17</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>38</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Temperature chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><xdr:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
+  const chartSheet = `${XH}<worksheet ${NS}><sheetPr><tabColor rgb="FF10B981"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="16"/><sheetData><row r="1" ht="26" customHeight="1">${str("A1", "Temperature chart", 17)}</row></sheetData><drawing r:id="rId1"/></worksheet>`;
+
   const bd = `<border><left style="thin"><color rgb="FFD6DCE5"/></left><right style="thin"><color rgb="FFD6DCE5"/></right><top style="thin"><color rgb="FFD6DCE5"/></top><bottom style="thin"><color rgb="FFD6DCE5"/></bottom><diagonal/></border>`;
   const fill = h => `<fill><patternFill patternType="solid"><fgColor rgb="FF${h}"/><bgColor indexed="64"/></patternFill></fill>`;
   const fills = [`<fill><patternFill patternType="none"/></fill>`, `<fill><patternFill patternType="gray125"/></fill>`, fill("1E293B"), ...hex.map(fill), ...tint.map(fill), fill("F1F5F9")];
   const xf = (nf, font, fl, b, h) => `<xf numFmtId="${nf}" fontId="${font}" fillId="${fl}" borderId="${b}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${h}" vertical="center"/></xf>`;
-  const xfs = [xf(0, 0, 0, 0, "left"), xf(0, 1, 2, 1, "center"), ...hex.map((_, k) => xf(0, 1, 3 + k, 1, "center")), xf(0, 0, 15, 1, "left"), xf(164, 0, 15, 1, "center"), xf(165, 0, 15, 1, "center"), ...hex.map((_, k) => xf(2, 0, 9 + k, 1, "center")), xf(0, 2, 0, 0, "left"), xf(0, 3, 0, 0, "left")];
-  const styles = `${XH}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="165" formatCode="0.000"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="18"/><color rgb="FF1E293B"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF64748B"/><name val="Calibri"/></font></fonts><fills count="${fills.length}">${fills.join("")}</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${bd}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs></styleSheet>`;
+  const xfs = [
+    xf(0, 0, 0, 0, "left"), xf(0, 1, 2, 1, "center"), ...hex.map((_, k) => xf(0, 1, 3 + k, 1, "center")),
+    xf(0, 0, 15, 1, "left"), xf(164, 0, 15, 1, "center"), xf(165, 0, 15, 1, "center"), ...hex.map((_, k) => xf(2, 0, 9 + k, 1, "center")),
+    xf(0, 2, 0, 0, "left"), xf(0, 3, 0, 0, "left"), xf(0, 4, 15, 1, "left"), xf(0, 0, 0, 1, "left"), xf(1, 0, 0, 1, "left"), xf(164, 0, 0, 1, "left"),
+    ...hex.map((_, k) => xf(2, 0, 9 + k, 1, "center")), ...hex.map((_, k) => xf(1, 0, 9 + k, 1, "center"))
+  ];
+  const styles = `${XH}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="165" formatCode="0.000"/></numFmts><fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="18"/><color rgb="FF1E293B"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF64748B"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF1E293B"/><name val="Calibri"/></font></fonts><fills count="${fills.length}">${fills.join("")}</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${bd}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs></styleSheet>`;
+
+  const sheets = [{ name: "Log", xml: logSheet }];
+  if (chs.length) sheets.push({ name: "Chart", xml: chartSheet, chart: true });
+  sheets.push({ name: "Summary", xml: sumSheet });
   const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", PK = "http://schemas.openxmlformats.org/package/2006/relationships";
-  return zipStore([
-    ["[Content_Types].xml", `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`],
+  const sheetNo = sheets.findIndex(x => x.chart) + 1;
+  const list = [
+    ["[Content_Types].xml", `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/>${chs.length ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>` : ""}</Types>`],
     ["_rels/.rels", `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-    ["xl/workbook.xml", `${XH}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets><sheet name="Log" sheetId="1" r:id="rId1"/></sheets></workbook>`],
-    ["xl/_rels/workbook.xml.rels", `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${R}/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/workbook.xml", `${XH}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets>${sheets.map((x, i) => `<sheet name="${x.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Log!$A$4:$I$${last}</definedName></definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `${XH}<Relationships xmlns="${PK}">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${R}/styles" Target="styles.xml"/></Relationships>`],
     ["xl/styles.xml", styles],
-    ["xl/worksheets/sheet1.xml", logSheet]
-  ].map(([name, text]) => ({ name, data: enc.encode(text) })));
+    ...sheets.map((x, i) => [`xl/worksheets/sheet${i + 1}.xml`, x.xml])
+  ];
+  if (chs.length){
+    list.push([`xl/worksheets/_rels/sheet${sheetNo}.xml.rels`, `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`]);
+    list.push(["xl/drawings/drawing1.xml", drawingXml]);
+    list.push(["xl/drawings/_rels/drawing1.xml.rels", `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/chart" Target="../charts/chart1.xml"/></Relationships>`]);
+    list.push(["xl/charts/chart1.xml", chartXml]);
+  }
+  return zipStore(list.map(([name, text]) => ({ name, data: enc.encode(text) })));
 }
 $("xlsxBtn").onclick = () => {
-  if (!rows.length) return;
-  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buildXlsx()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  const rs = activeRows(); if (!rs.length) return;
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buildXlsx(rs)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   a.download = `thermocouple_log_${stamp()}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+  $("info").textContent = `Exported ${rs.length} rows to Excel.`;
 };
 $("clearBtn").onclick = () => {
   if (autoHandle) stopAuto(); setFollow(true);
