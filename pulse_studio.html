@@ -922,10 +922,10 @@ function zipStore(files){
 }
 function colName(i){ return String.fromCharCode(65 + i); }
 function buildXlsx(rs){
-  const enc = new TextEncoder(), esc = x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const enc = new TextEncoder(), esc = x => String(x).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const hex = COLORS.map(c => c.slice(1).toUpperCase());
   const tint = hex.map(h => [0, 2, 4].map(k => Math.round(parseInt(h.substr(k, 2), 16) + (255 - parseInt(h.substr(k, 2), 16)) * 0.86).toString(16).padStart(2, "0")).join("").toUpperCase());
-  const first = 5, last = rs.length + first - 1, base = parseFloat(rs[0][1]);
+  const first = 5, last = rs.length + first - 1, base = parseFloat(rs[0][1]) || 0;
   const str = (ref, text, st) => `<c r="${ref}" t="inlineStr" s="${st}"><is><t>${esc(text)}</t></is></c>`;
   const stats = Array.from({ length: N }, () => ({ n: 0, sum: 0, min: Infinity, max: -Infinity }));
   const wid = names.map(n => Math.max(15, n.length + 9));
@@ -938,7 +938,7 @@ function buildXlsx(rs){
     `<row r="4" ht="30" customHeight="1">${str("A4", "Time", 1)}${str("B4", "Elapsed (s)", 1)}${str("C4", "PC time (s)", 1)}${names.map((n, k) => str(`${colName(3 + k)}4`, `${n} (°C)`, 2 + k)).join("")}</row>`
   ];
   rs.forEach((r, i) => {
-    const rn = i + first, el = (parseFloat(r[1]) - base).toFixed(3);
+    const rn = i + first, diff = parseFloat(r[1]) - base, el = (Number.isFinite(diff) && diff > 0 ? diff : 0).toFixed(3);
     let x = `<row r="${rn}">${str(`A${rn}`, fmtLocal(r[0]), 8)}<c r="B${rn}" s="9"><v>${el}</v></c><c r="C${rn}" s="10"><v>${el}</v></c>`;
     for (let k = 0; k < N; k++){
       const v = r[2 + k], ref = `${colName(3 + k)}${rn}`;
@@ -947,9 +947,9 @@ function buildXlsx(rs){
     }
     L.push(x + `</row>`);
   });
-  const logSheet = `${XH}<worksheet ${NS}><sheetPr><tabColor rgb="FF1E293B"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0" tabSelected="1"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="28" customWidth="1"/><col min="2" max="3" width="17" customWidth="1"/>${wid.map((w, k) => `<col min="${4 + k}" max="${4 + k}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${L.join("")}</sheetData><autoFilter ref="A4:I${last}"/></worksheet>`;
+  const logSheet = `${XH}<worksheet ${NS}><sheetPr><tabColor rgb="FF1E293B"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0" tabSelected="1"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="28" customWidth="1"/><col min="2" max="3" width="17" customWidth="1"/>${wid.map((w, k) => `<col min="${4 + k}" max="${4 + k}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${L.join("")}</sheetData><autoFilter ref="A4:I${last}"/><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup orientation="landscape" fitToHeight="0"/></worksheet>`;
 
-  const dur = Math.max(0, parseFloat(rs[rs.length - 1][1]) - base);
+  const dur = Math.max(0, (parseFloat(rs[rs.length - 1][1]) || 0) - base);
   const S = [
     `<row r="1" ht="26" customHeight="1">${str("A1", "Summary", 17)}</row>`,
     `<row r="3">${str("A3", "Started", 19)}${str("B3", fmtLocal(rs[0][0]).slice(0, 19), 20)}</row>`,
@@ -974,7 +974,7 @@ function buildXlsx(rs){
   }).join("");
   const axTail = `<c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>`;
   const chartXml = `${XH}<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="${A}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>${ttl("Temperature vs Time", 1600, 1)}<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${ser}<c:axId val="111"/><c:axId val="222"/></c:scatterChart><c:valAx><c:axId val="111"/><c:scaling><c:orientation val="minMax"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>${ttl("Time (s)", 1000, 0)}<c:numFmt formatCode="0" sourceLinked="0"/>${axTail}<c:crossAx val="222"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx><c:valAx><c:axId val="222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E3E8EF"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>${ttl("Temperature (°C)", 1000, 0)}<c:numFmt formatCode="0" sourceLinked="0"/>${axTail}<c:crossAx val="111"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
-  const drawingXml = `${XH}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${A}"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>17</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>38</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Temperature chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><xdr:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
+  const drawingXml = `${XH}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${A}"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>17</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>38</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Temperature chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
   const chartSheet = `${XH}<worksheet ${NS}><sheetPr><tabColor rgb="FF10B981"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="16"/><sheetData><row r="1" ht="26" customHeight="1">${str("A1", "Temperature chart", 17)}</row></sheetData><drawing r:id="rId1"/></worksheet>`;
 
   const bd = `<border><left style="thin"><color rgb="FFD6DCE5"/></left><right style="thin"><color rgb="FFD6DCE5"/></right><top style="thin"><color rgb="FFD6DCE5"/></top><bottom style="thin"><color rgb="FFD6DCE5"/></bottom><diagonal/></border>`;
@@ -995,7 +995,7 @@ function buildXlsx(rs){
   const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", PK = "http://schemas.openxmlformats.org/package/2006/relationships";
   const sheetNo = sheets.findIndex(x => x.chart) + 1;
   const list = [
-    ["[Content_Types].xml", `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/>${chs.length ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>` : ""}</Types>`],
+    ["[Content_Types].xml", `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${chs.length ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>` : ""}</Types>`],
     ["_rels/.rels", `${XH}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
     ["xl/workbook.xml", `${XH}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets>${sheets.map((x, i) => `<sheet name="${x.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Log!$A$4:$I$${last}</definedName></definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
     ["xl/_rels/workbook.xml.rels", `${XH}<Relationships xmlns="${PK}">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${R}/styles" Target="styles.xml"/></Relationships>`],
@@ -1014,6 +1014,7 @@ $("xlsxBtn").onclick = () => {
   const rs = activeRows(); if (!rs.length) return;
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buildXlsx(rs)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   a.download = `thermocouple_log_${stamp()}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   $("info").textContent = `Exported ${rs.length} rows to Excel.`;
 };
 $("clearBtn").onclick = () => {
