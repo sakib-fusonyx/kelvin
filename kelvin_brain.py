@@ -74,6 +74,8 @@ _live_ring = deque(maxlen=1800)                       # ~15m high-res ring buffe
 _events_ring = deque(maxlen=8)                        # latest events in RAM for instant zero-DB alert emails
 _hist = [deque(maxlen=120) for _ in range(6)]        # ~60s rolling samples for rapid spike detection
 _active_seen = set()                                  # channels seen with valid probes since boot
+_connected_announced = set()                          # channels whose connect voice/email has already fired
+_none_since = {}                                      # idx -> first ts seen None while previously connected
 _hot_voice = set()                                    # over-limit voice alert hysteresis
 _hot_email = set()                                    # channels currently above alarm limit (awaiting recovery email)
 _hot_email_count = {}                                 # idx -> HIGH_TEMP emails sent in current overheat episode
@@ -141,6 +143,14 @@ def _ch_label(idx):
     return f"{name} ({key})"
 
 
+def _voice_label(idx):
+    key = f"T{idx + 1}"
+    name = (_channel_names.get(key) or "").strip()
+    if not name or name.upper() == key:
+        return key
+    return name
+
+
 def clock(ts):
     return time.strftime("%d %b %H:%M:%S", time.localtime(ts))
 
@@ -170,6 +180,8 @@ def _channel_rate(idx):
 
 def reset_session_alerts():
     _active_seen.clear()
+    _connected_announced.clear()
+    _none_since.clear()
     _hot_voice.clear()
     _hot_email.clear()
     _hot_email_count.clear()
@@ -186,18 +198,38 @@ def parse_and_detect(line, now=None):
     if s.startswith("#"):
         ev_text = s[1:].strip()
         _events_ring.appendleft(f"{clock(now)}  {ev_text}")
-        m = re.match(r"T(\d)\s+(no probe|FAULT|BOARD ERROR|OK)", ev_text)
+        m = re.match(r"T(\d)\s+(connected|no probe|FAULT|BOARD ERROR|OK)", ev_text, re.I)
         voice = None
         incidents = []
         if m:
             idx = int(m[1]) - 1
             kind = m[2]
+            low = kind.lower()
             lbl = _ch_label(idx)
+            vlbl = _voice_label(idx)
             prev = latest["faults"][idx]
-            if kind == "OK":
+            if low in ("connected", "ok"):
                 latest["faults"][idx] = None
-            elif kind == "no probe":
+                _none_since.pop(idx, None)
+                if idx not in _connected_announced:
+                    _connected_announced.add(idx)
+                    t_val = latest["temps"][idx] if (time.time() - latest["ts"] < 3) else None
+                    t_str = f" ({t_val:.1f}°C)" if t_val is not None else ""
+                    voice = f"{vlbl} is connected."
+                    incidents.append({
+                        "key": ("connect", idx),
+                        "kind": "CONNECTED",
+                        "severity": "CONNECTED",
+                        "idx": idx,
+                        "label": lbl,
+                        "value": t_val,
+                        "rate": None,
+                        "title": f"{lbl} connected{t_str}",
+                        "detail": "Thermocouple probe detected and streaming live telemetry.",
+                    })
+            elif low == "no probe":
                 latest["faults"][idx] = "no probe"
+                _connected_announced.discard(idx)
                 if idx in _active_seen and prev != "no probe":
                     voice = f"Warning. {lbl} was unplugged."
                     incidents.append({
@@ -212,21 +244,8 @@ def parse_and_detect(line, now=None):
                         "detail": "Probe signal dropped after active readings were present. Check K-type plug or wire weld.",
                     })
             else:
-                latest["faults"][idx] = kind
-                what = "has a fault" if kind == "FAULT" else "has a board error"
-                voice = f"Warning. {lbl} {what}."
-                if prev != kind:
-                    incidents.append({
-                        "key": ("fault", idx),
-                        "kind": kind.replace(" ", "_"),
-                        "severity": "CRITICAL",
-                        "idx": idx,
-                        "label": lbl,
-                        "value": None,
-                        "rate": None,
-                        "title": f"{lbl} {what}",
-                        "detail": "MAX31856 reported hardware/SPI fault. Inspect thermocouple polarity, grounding, and CS wiring.",
-                    })
+                # Track FAULT / BOARD ERROR silently in status & history without boot voice/email floods
+                latest["faults"][idx] = kind.upper()
         return ("event", ev_text), voice, incidents
 
     m = re.search(r"alarm ([\d.]+) C", s)
@@ -254,6 +273,7 @@ def parse_and_detect(line, now=None):
     _live_ring.append((round(now, 3), [None if x is None else round(x, 3) for x in temps]))
 
     limit = latest["alarm"]
+    new_connected_voice = []
     new_hot_voice = []
     incidents = []
     for i, t in enumerate(temps):
@@ -262,12 +282,32 @@ def parse_and_detect(line, now=None):
             _hot_email.discard(i)
             _hot_email_count.pop(i, None)
             _hist[i].clear()
+            if i in _connected_announced:
+                since = _none_since.setdefault(i, now)
+                if now - since >= 4.0:
+                    _connected_announced.discard(i)
             continue
+        _none_since.pop(i, None)
         _active_seen.add(i)
         latest["faults"][i] = None
         _hist[i].append((now, t))
         lbl = _ch_label(i)
         rate = _channel_rate(i)
+
+        if i not in _connected_announced:
+            _connected_announced.add(i)
+            new_connected_voice.append(_voice_label(i))
+            incidents.append({
+                "key": ("connect", i),
+                "kind": "CONNECTED",
+                "severity": "CONNECTED",
+                "idx": i,
+                "label": lbl,
+                "value": t,
+                "rate": rate,
+                "title": f"{lbl} connected ({t:.1f}°C)",
+                "detail": "Thermocouple probe detected and streaming live telemetry.",
+            })
 
         if limit is not None:
             if t > limit:
@@ -326,7 +366,13 @@ def parse_and_detect(line, now=None):
                 "detail": f"Rapid temperature change detected ({rate:+.1f}°C/min).",
             })
 
-    voice = f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}." if new_hot_voice else None
+    voice_parts = []
+    if new_connected_voice:
+        verb = "is" if len(new_connected_voice) == 1 else "are"
+        voice_parts.append(f"{', '.join(new_connected_voice)} {verb} connected.")
+    if new_hot_voice:
+        voice_parts.append(f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}.")
+    voice = " ".join(voice_parts) if voice_parts else None
     return ("temps", temps), voice, incidents
 
 
@@ -519,6 +565,7 @@ def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_not
         "CRITICAL": ("#DC2626", "#FEF2F2", "#991B1B", "CRITICAL ALERT"),
         "WARNING": ("#D97706", "#FFFBEB", "#92400E", "WARNING"),
         "RECOVERY": ("#16A34A", "#F0FDF4", "#166534", "RECOVERED"),
+        "CONNECTED": ("#0284C7", "#F0F9FF", "#075985", "PROBE CONNECTED"),
         "INFO": ("#2563EB", "#EFF6FF", "#1E40AF", "LIVE REPORT"),
     }
     accent, tint_bg, tint_fg, badge = palette.get(severity, palette["INFO"])
@@ -800,7 +847,7 @@ def dispatch_incidents_async(incidents):
     for inc in incidents:
         key = inc["key"]
         idx = inc["idx"]
-        eff_cd = 15 if inc["kind"] == "RECOVERY" else cd
+        eff_cd = 15 if inc["kind"] in ("RECOVERY", "CONNECTED") else cd
         last_t = _email_sent_at.get(key, 0.0)
         escalated = inc["severity"] == "CRITICAL" and _email_sent_sev.get(key) != "CRITICAL"
         if inc["kind"] == "HIGH_TEMP":
@@ -823,7 +870,7 @@ def dispatch_incidents_async(incidents):
     _email_hour_log.append(now)
     primary = chosen[0]
     sev = primary["severity"]
-    icon = {"CRITICAL": "🚨", "WARNING": "⚠️", "RECOVERY": "✅"}.get(sev, "📊")
+    icon = {"CRITICAL": "🚨", "WARNING": "⚠️", "RECOVERY": "✅", "CONNECTED": "🔌"}.get(sev, "📊")
     subject = f"{icon} [PULSE {sev}] {primary['title']}"
     if len(chosen) > 1:
         headline = f"{primary['title']} (+{len(chosen) - 1} more alert{'s' if len(chosen) > 2 else ''})"
@@ -834,10 +881,20 @@ def dispatch_incidents_async(incidents):
 
     def worker():
         try:
+            sub = subject
+            head = headline
+            if primary["kind"] == "CONNECTED" and primary["value"] is None:
+                # Give ESP32 ~0.8s so the first temperature sample arrives right after '# T1 connected'
+                time.sleep(0.8)
+                t_now = latest["temps"][primary["idx"]]
+                if t_now is not None and len(chosen) == 1:
+                    updated_title = f"{primary['label']} connected ({t_now:.1f}°C)"
+                    sub = f"{icon} [PULSE {sev}] {updated_title}"
+                    head = updated_title
             text_b, html_b = build_alert_email(
-                subject, headline, severity=sev, focus_idx=primary["idx"], custom_note=note, fast=True
+                sub, head, severity=sev, focus_idx=primary["idx"], custom_note=note, fast=True
             )
-            via = _deliver_email_blocking(to_addr, subject, text_b, html_b)
+            via = _deliver_email_blocking(to_addr, sub, text_b, html_b)
             _emit_log(f"[Email] Sent alert ({primary['label']}): {via}")
         except Exception as e:
             _emit_log(f"[Email error] {e}")
