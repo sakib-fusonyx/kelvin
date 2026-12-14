@@ -75,10 +75,13 @@ _events_ring = deque(maxlen=8)                        # latest events in RAM for
 _hist = [deque(maxlen=120) for _ in range(6)]        # ~60s rolling samples for rapid spike detection
 _active_seen = set()                                  # channels seen with valid probes since boot
 _hot_voice = set()                                    # over-limit voice alert hysteresis
-_hot_email = set()                                    # channels for which an over-limit email was sent
+_hot_email = set()                                    # channels currently above alarm limit (awaiting recovery email)
+_hot_email_count = {}                                 # idx -> HIGH_TEMP emails sent in current overheat episode
 _email_sent_at = {}                                   # (kind, idx) -> last sent ts
 _email_sent_sev = {}                                  # (kind, idx) -> last severity sent for instant escalation
-_email_hour_log = deque(maxlen=30)                    # global hourly spam guard
+_email_hour_log = deque(maxlen=100)                   # global hourly spam guard
+_email_hourly_warned = False
+_webhook_cooldown_until = {}                          # webhook_url -> skip until ts after daily quota error
 _cached_models = {}
 _clients = {}
 email_notify_callback = None                          # optional callable(msg) set by kelvin_cloud.py
@@ -132,8 +135,10 @@ _email_cfg = {
 
 def _ch_label(idx):
     key = f"T{idx + 1}"
-    name = _channel_names.get(key)
-    return f"{name} ({key})" if name else key
+    name = (_channel_names.get(key) or "").strip()
+    if not name or name.upper() == key:
+        return key
+    return f"{name} ({key})"
 
 
 def clock(ts):
@@ -166,6 +171,9 @@ def _channel_rate(idx):
 def reset_session_alerts():
     _active_seen.clear()
     _hot_voice.clear()
+    _hot_email.clear()
+    _hot_email_count.clear()
+    _email_sent_sev.clear()
     latest["faults"] = [None] * 6
     for h in _hist:
         h.clear()
@@ -223,7 +231,15 @@ def parse_and_detect(line, now=None):
 
     m = re.search(r"alarm ([\d.]+) C", s)
     if m:
-        latest["alarm"] = float(m.group(1))
+        new_alarm = float(m.group(1))
+        if latest["alarm"] != new_alarm:
+            latest["alarm"] = new_alarm
+            _hot_voice.clear()
+            _hot_email.clear()
+            _hot_email_count.clear()
+            for i in range(6):
+                _email_sent_at.pop(("high", i), None)
+                _email_sent_sev.pop(("high", i), None)
         return ("alarm", latest["alarm"]), None, []
 
     parts = s.split(",")
@@ -243,6 +259,8 @@ def parse_and_detect(line, now=None):
     for i, t in enumerate(temps):
         if t is None:
             _hot_voice.discard(i)
+            _hot_email.discard(i)
+            _hot_email_count.pop(i, None)
             _hist[i].clear()
             continue
         _active_seen.add(i)
@@ -258,22 +276,29 @@ def parse_and_detect(line, now=None):
                     new_hot_voice.append(f"{lbl} is at {t:.0f} degrees")
                 if i not in _hot_email:
                     _hot_email.add(i)
-                    sev = "CRITICAL" if t >= limit + 15.0 else "WARNING"
-                    incidents.append({
-                        "key": ("high", i),
-                        "kind": "HIGH_TEMP",
-                        "severity": sev,
-                        "idx": i,
-                        "label": lbl,
-                        "value": t,
-                        "rate": rate,
-                        "title": f"{lbl} reached {t:.1f}°C (limit {limit:.1f}°C)",
-                        "detail": f"Exceeded alarm threshold by +{t - limit:.1f}°C.",
-                    })
-            elif t < limit - 2.0:
-                _hot_voice.discard(i)
-                if i in _hot_email and t < limit - 3.0:
+                    _hot_email_count[i] = 0
+                    _email_sent_sev.pop(("high", i), None)
+                    if now - _email_sent_at.get(("high", i), 0.0) >= 5.0:
+                        _email_sent_at.pop(("high", i), None)
+                sev = "CRITICAL" if t >= limit + 15.0 else "WARNING"
+                incidents.append({
+                    "key": ("high", i),
+                    "kind": "HIGH_TEMP",
+                    "severity": sev,
+                    "idx": i,
+                    "label": lbl,
+                    "value": t,
+                    "rate": rate,
+                    "title": f"{lbl} reached {t:.1f}°C (limit {limit:.1f}°C)",
+                    "detail": f"Exceeded alarm threshold by +{t - limit:.1f}°C.",
+                })
+            elif t < limit - 1.0:
+                if t < limit - 2.0:
+                    _hot_voice.discard(i)
+                if i in _hot_email:
                     _hot_email.discard(i)
+                    _hot_email_count.pop(i, None)
+                    _email_sent_sev.pop(("high", i), None)
                     incidents.append({
                         "key": ("recover", i),
                         "kind": "RECOVERY",
@@ -286,7 +311,7 @@ def parse_and_detect(line, now=None):
                         "detail": f"Temperature dropped safely below the {limit:.1f}°C limit.",
                     })
 
-        if rate is not None and abs(rate) >= FAST_CHANGE_C_PER_MIN:
+        if rate is not None and (rate >= FAST_CHANGE_C_PER_MIN or rate <= -25.0):
             direction = "Thermal runaway spike" if rate > 0 else "Sudden thermal drop"
             sev = "CRITICAL" if rate >= 15.0 else "WARNING"
             incidents.append({
@@ -298,7 +323,7 @@ def parse_and_detect(line, now=None):
                 "value": t,
                 "rate": rate,
                 "title": f"{direction} on {lbl}: {rate:+.1f}°C/min (now {t:.1f}°C)",
-                "detail": f"Rapid temperature change exceeds ±{FAST_CHANGE_C_PER_MIN:.0f}°C/min threshold.",
+                "detail": f"Rapid temperature change detected ({rate:+.1f}°C/min).",
             })
 
     voice = f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}." if new_hot_voice else None
@@ -359,14 +384,39 @@ def handle_line(line, now=None):
 
 
 # ---------------------------------------------------------------- Gmail / Email Engine
+def _webhook_entries():
+    """Collect configured Apps Script webhooks from GMAIL_WEBHOOK_URL (+ _2.._4 or comma-separated)."""
+    entries = []
+    seen = set()
+    default_secret = os.environ.get("GMAIL_WEBHOOK_SECRET", "")
+    vars_to_check = [
+        ("GMAIL_WEBHOOK_URL", default_secret),
+        ("GMAIL_WEBHOOK_URL_2", os.environ.get("GMAIL_WEBHOOK_SECRET_2", default_secret)),
+        ("GMAIL_WEBHOOK_URL_3", os.environ.get("GMAIL_WEBHOOK_SECRET_3", default_secret)),
+        ("GMAIL_WEBHOOK_URL_4", os.environ.get("GMAIL_WEBHOOK_SECRET_4", default_secret)),
+    ]
+    for env_name, secret in vars_to_check:
+        raw = os.environ.get(env_name, "")
+        for part in re.split(r"[\s,;]+", raw):
+            u = part.strip()
+            if u.startswith("http") and u not in seen:
+                seen.add(u)
+                entries.append((u, secret))
+    return entries
+
+
 def email_transport():
-    if os.environ.get("GMAIL_WEBHOOK_URL"):
-        return "webhook"
-    if os.environ.get("RESEND_API_KEY"):
-        return "resend"
-    if os.environ.get("GMAIL_USER") and os.environ.get("GMAIL_APP_PASSWORD"):
-        return "smtp"
-    return ""
+    hooks = _webhook_entries()
+    has_resend = bool(os.environ.get("RESEND_API_KEY", "").strip())
+    has_smtp = bool(os.environ.get("GMAIL_USER", "").strip() and os.environ.get("GMAIL_APP_PASSWORD", "").strip())
+    parts = []
+    if hooks:
+        parts.append("webhook" if len(hooks) == 1 else f"webhook x{len(hooks)}")
+    if has_resend:
+        parts.append("resend")
+    if has_smtp and not parts:
+        parts.append("smtp")
+    return " + ".join(parts)
 
 
 def email_status():
@@ -490,6 +540,7 @@ def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_not
         else:
             ai_note = _quick_ai_insight(headline, {k: v for k, v in stats_map.items()})
 
+    # Build hero callout HTML for focused thermocouple
     hero_html = ""
     if focus_idx is not None:
         lbl = html_lib.escape(_ch_label(focus_idx))
@@ -520,6 +571,7 @@ def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_not
           {bar_html}
         </div>"""
 
+    # Build all 6-channel rows
     ch_rows_html = []
     plain_lines = [f"{headline} ({now_str})", f"Limit: {limit} C" if limit is not None else "Limit: unset", ""]
     if custom_note:
@@ -616,63 +668,59 @@ def build_alert_email(subject, headline, severity="INFO", focus_idx=None, ai_not
     return "\n".join(plain_lines), html_body
 
 
-def _deliver_email_blocking(to_addr, subject, text_body, html_body):
-    transport = email_transport()
-    if not transport:
-        raise RuntimeError(
-            "No email sender configured on Render. Add GMAIL_WEBHOOK_URL (recommended) or RESEND_API_KEY in Render Environment."
-        )
-    if transport == "webhook":
-        url = os.environ["GMAIL_WEBHOOK_URL"].strip()
-        payload = {
-            "secret": os.environ.get("GMAIL_WEBHOOK_SECRET", ""),
-            "email": to_addr,
-            "subject": subject,
-            "text": text_body,
-            "htmlBody": html_body,
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "PulseLogger/1.0"},
-            method="POST",
-        )
+def _send_via_webhook(url, secret, label, to_addr, subject, text_body, html_body):
+    payload = {
+        "secret": secret,
+        "email": to_addr,
+        "subject": subject,
+        "text": text_body,
+        "htmlBody": html_body,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "PulseLogger/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read().decode("utf-8", "ignore")
+    low = raw.lower()
+    if "servicelogin" in low or "accounts.google.com" in low or "<html" in low[:200]:
+        raise RuntimeError("Apps Script denied access — deploy Web App with 'Who has access: Anyone'")
+    try:
+        res = json.loads(raw)
+        if isinstance(res, dict) and res.get("status") == "error":
+            raise RuntimeError(res.get("message") or "Apps Script error")
+    except json.JSONDecodeError:
+        pass
+    return f"{label} -> {to_addr}"
+
+
+def _send_via_resend(to_addr, subject, text_body, html_body):
+    key = os.environ["RESEND_API_KEY"].strip()
+    sender = os.environ.get("RESEND_FROM", "PULSE Logger <onboarding@resend.dev>").strip()
+    recipients = [x.strip() for x in to_addr.split(",") if x.strip()]
+    payload = {"from": sender, "to": recipients, "subject": subject, "text": text_body, "html": html_body}
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "PulseLogger/1.0",
+        },
+        method="POST",
+    )
+    try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8", "ignore")
-        low = raw.lower()
-        if "servicelogin" in low or "accounts.google.com" in low or "<html" in low[:200]:
-            raise RuntimeError("Apps Script denied access — deploy Web App with 'Who has access: Anyone'")
-        try:
-            res = json.loads(raw)
-            if isinstance(res, dict) and res.get("status") == "error":
-                raise RuntimeError(res.get("message") or "Apps Script error")
-        except json.JSONDecodeError:
-            pass
-        return f"Gmail Webhook -> {to_addr}"
+            resp.read()
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", "ignore")
+        raise RuntimeError(f"Resend HTTP {e.code}: {err_body[:180]}") from e
+    return f"Resend -> {to_addr}"
 
-    if transport == "resend":
-        key = os.environ["RESEND_API_KEY"].strip()
-        sender = os.environ.get("RESEND_FROM", "PULSE Logger <onboarding@resend.dev>").strip()
-        recipients = [x.strip() for x in to_addr.split(",") if x.strip()]
-        payload = {"from": sender, "to": recipients, "subject": subject, "text": text_body, "html": html_body}
-        req = urllib.request.Request(
-            "https://api.resend.com/emails",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "User-Agent": "PulseLogger/1.0",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                resp.read()
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", "ignore")
-            raise RuntimeError(f"Resend HTTP {e.code}: {err_body[:180]}") from e
-        return f"Resend -> {to_addr}"
 
+def _send_via_smtp(to_addr, subject, text_body, html_body):
     user = os.environ["GMAIL_USER"].strip()
     pw = os.environ["GMAIL_APP_PASSWORD"].strip()
     msg = EmailMessage()
@@ -688,8 +736,49 @@ def _deliver_email_blocking(to_addr, subject, text_body, html_body):
     return f"Gmail SMTP -> {to_addr}"
 
 
+def _deliver_email_blocking(to_addr, subject, text_body, html_body):
+    hooks = _webhook_entries()
+    has_resend = bool(os.environ.get("RESEND_API_KEY", "").strip())
+    has_smtp = bool(os.environ.get("GMAIL_USER", "").strip() and os.environ.get("GMAIL_APP_PASSWORD", "").strip())
+    if not hooks and not has_resend and not has_smtp:
+        raise RuntimeError(
+            "No email sender configured on Render. Add GMAIL_WEBHOOK_URL (_2.._4 optional) or RESEND_API_KEY in Render Environment."
+        )
+
+    now = time.time()
+    candidates = []
+    deferred = []
+    for idx, (url, secret) in enumerate(hooks, 1):
+        label = "Gmail Webhook" if len(hooks) == 1 else f"Gmail Webhook #{idx}"
+        fn = lambda u=url, sec=secret, lbl=label: _send_via_webhook(u, sec, lbl, to_addr, subject, text_body, html_body)
+        if _webhook_cooldown_until.get(url, 0.0) > now:
+            deferred.append((label, url, fn))
+        else:
+            candidates.append((label, url, fn))
+    if has_resend:
+        candidates.append(("Resend", None, lambda: _send_via_resend(to_addr, subject, text_body, html_body)))
+    if has_smtp:
+        candidates.append(("Gmail SMTP", None, lambda: _send_via_smtp(to_addr, subject, text_body, html_body)))
+    candidates.extend(deferred)
+
+    errors = []
+    for label, url, sender_fn in candidates:
+        try:
+            via = sender_fn()
+            if url:
+                _webhook_cooldown_until.pop(url, None)
+            return via
+        except Exception as e:
+            msg = str(e)
+            if url and ("too many times" in msg.lower() or "quota" in msg.lower() or "429" in msg):
+                _webhook_cooldown_until[url] = now + 900.0
+            errors.append(f"{label}: {msg}")
+    raise RuntimeError(" | ".join(errors))
+
+
 def dispatch_incidents_async(incidents):
     """Send Gmail alerts immediately in background thread with cooldown + escalation."""
+    global _email_hourly_warned
     if not incidents or not _email_cfg["on"]:
         return
     to_addr = _email_cfg["to"]
@@ -697,22 +786,36 @@ def dispatch_incidents_async(incidents):
         return
     now = time.time()
     cd = _email_cfg["cooldown"]
+    # Trim hourly rate-limit deque
     while _email_hour_log and now - _email_hour_log[0] > 3600:
         _email_hour_log.popleft()
-    if len(_email_hour_log) >= 20:
+    if len(_email_hour_log) >= 60:
+        if not _email_hourly_warned:
+            _email_hourly_warned = True
+            _emit_log("[Email] Paused: hourly limit reached (60/hr)")
         return
+    _email_hourly_warned = False
 
     chosen = []
     for inc in incidents:
         key = inc["key"]
+        idx = inc["idx"]
         eff_cd = 15 if inc["kind"] == "RECOVERY" else cd
         last_t = _email_sent_at.get(key, 0.0)
         escalated = inc["severity"] == "CRITICAL" and _email_sent_sev.get(key) != "CRITICAL"
+        if inc["kind"] == "HIGH_TEMP":
+            cnt = _hot_email_count.get(idx, 0)
+            if cnt >= 3 and not escalated:
+                continue
+            if cnt >= 2:
+                eff_cd = cd * 2
         if escalated or now - last_t >= eff_cd:
             _email_sent_at[key] = now
             _email_sent_sev[key] = inc["severity"]
-            if inc["kind"] == "RECOVERY":
-                _email_sent_sev.pop(("high", inc["idx"]), None)
+            if inc["kind"] == "HIGH_TEMP":
+                _hot_email_count[idx] = _hot_email_count.get(idx, 0) + 1
+            elif inc["kind"] == "RECOVERY":
+                _email_sent_sev.pop(("high", idx), None)
             chosen.append(inc)
     if not chosen:
         return
@@ -755,6 +858,7 @@ def send_email_now(subject="", note="", include_ai_analysis=True):
     has_bad = bool(now_issues and now_issues != ["nothing unusual"])
     sev = "WARNING" if has_bad else "INFO"
 
+    # Find hottest or most abnormal channel to spotlight
     focus = None
     active = [(i, t) for i, t in enumerate(latest["temps"]) if t is not None]
     if active:
@@ -894,7 +998,16 @@ def set_alarm(celsius):
     value = float(celsius)
     if not 0 <= value <= 1800:
         return "failed: the limit must be between 0 and 1800"
-    return to_logger(f"set_alarm {value}")
+    res = to_logger(f"set_alarm {value}")
+    if not res.startswith("failed") and latest["alarm"] != value:
+        latest["alarm"] = value
+        _hot_voice.clear()
+        _hot_email.clear()
+        _hot_email_count.clear()
+        for i in range(6):
+            _email_sent_at.pop(("high", i), None)
+            _email_sent_sev.pop(("high", i), None)
+    return res
 
 
 def set_buzzer(muted):
