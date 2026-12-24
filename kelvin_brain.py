@@ -429,9 +429,6 @@ def parse_and_detect(line, now=None):
                 "detail": f"Rapid temperature change detected ({rate:+.1f}°C/min).",
             })
 
-    new_connected = _not_flapping(new_connected, now)
-    new_disconnected = _not_flapping(new_disconnected, now)
-
     voice_parts = []
     if new_connected:
         v_names = [_voice_label(i) for i in new_connected]
