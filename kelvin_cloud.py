@@ -89,6 +89,7 @@ async def main():
             "muted": state["muted"],
             "emo": state["emo"],
             "alarm": k.latest["alarm"],
+            "alarm_armed": k._alarm_armed,
             "ch_names": k._channel_names,
             "notes": k.list_notes(),
             "device": k.send_command is not None,
@@ -111,7 +112,7 @@ async def main():
     async def device(ws):
         pcm, recording, tasks = bytearray(), False, set()
         lock, loop = asyncio.Lock(), asyncio.get_running_loop()
-        k.reset_session_alerts()
+        k.on_device_reconnect()
 
         def send(text):
             if text.startswith("set_alarm "):
@@ -133,6 +134,9 @@ async def main():
 
         k.send_command = send
         await ws.send(f"vol {state['volume']}")
+        if not k._alarm_armed:
+            state["muted"] = True
+            await ws.send("set_buzzer 1")
         await notify_ui({"state": snapshot()})
 
         def start(job):
@@ -241,8 +245,14 @@ async def main():
                         k.run, "INSERT OR REPLACE INTO settings VALUES('voice',?)", (state["voice"],))
                     await notify_ui({"voice": state["voice"], "state": snapshot(), "log": f"[Voice changed to {state['voice']}]"})
                 if data.get("cmd"):
-                    res = await asyncio.to_thread(k.to_logger, str(data["cmd"]))
-                    await notify_ui({"state": snapshot(), "log": f"[Device] {data['cmd']} -> {res}"})
+                    cmd_str = str(data["cmd"])
+                    if cmd_str.startswith("set_alarm "):
+                        await asyncio.to_thread(k.set_alarm_armed, True)
+                    res = await asyncio.to_thread(k.to_logger, cmd_str)
+                    await notify_ui({"state": snapshot(), "log": f"[Device] {cmd_str} -> {res}"})
+                if "alarm_armed" in data:
+                    res = await asyncio.to_thread(k.set_alarm_armed, data["alarm_armed"])
+                    await notify_ui({"state": snapshot(), "log": f"[Alarm] {res}"})
                 if data.get("add_note"):
                     await asyncio.to_thread(k.remember, str(data["add_note"]))
                     await notify_ui({"state": snapshot()})

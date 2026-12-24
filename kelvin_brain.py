@@ -76,6 +76,9 @@ _hist = [deque(maxlen=120) for _ in range(6)]        # ~60s rolling samples for 
 _active_seen = set()                                  # channels seen with valid probes since boot
 _connected_announced = set()                          # channels whose connect voice/email has already fired
 _none_since = {}                                      # idx -> first ts seen None while previously connected
+_pending_connect = {}                                 # idx -> first ts seen connected (debounced batch)
+_pending_disconnect = {}                              # idx -> first ts seen disconnected (debounced batch)
+_last_conn_email_at = 0.0                             # rate-limit connect/disconnect emails
 _hot_voice = set()                                    # over-limit voice alert hysteresis
 _hot_email = set()                                    # channels currently above alarm limit (awaiting recovery email)
 _hot_email_count = {}                                 # idx -> HIGH_TEMP emails sent in current overheat episode
@@ -133,6 +136,7 @@ _email_cfg = {
     "on": _setting("email_on", "1") in ("1", "true", "True", "yes"),
     "cooldown": max(15, min(3600, int(float(_setting("email_cooldown", os.environ.get("ALERT_COOLDOWN_S", "120")) or 120)))),
 }
+_alarm_armed = _setting("alarm_armed", "0") in ("1", "true", "True", "yes")
 
 
 def _ch_label(idx):
@@ -178,10 +182,13 @@ def _channel_rate(idx):
     return delta * 60.0 / mid_dt
 
 
-def reset_session_alerts():
-    _active_seen.clear()
-    _connected_announced.clear()
+def reset_session_alerts(keep_connected=False):
+    if not keep_connected:
+        _active_seen.clear()
+        _connected_announced.clear()
     _none_since.clear()
+    _pending_connect.clear()
+    _pending_disconnect.clear()
     _hot_voice.clear()
     _hot_email.clear()
     _hot_email_count.clear()
@@ -189,6 +196,36 @@ def reset_session_alerts():
     latest["faults"] = [None] * 6
     for h in _hist:
         h.clear()
+
+
+def on_device_reconnect():
+    """Keep connect state across brief Wi-Fi/WS reconnects so probes don't re-announce endlessly."""
+    reset_session_alerts(keep_connected=True)
+
+
+def set_alarm_armed(armed):
+    global _alarm_armed
+    _alarm_armed = armed in (True, "true", "True", "1", 1, "on")
+    run("INSERT OR REPLACE INTO settings VALUES('alarm_armed',?)", ("1" if _alarm_armed else "0",))
+    if not _alarm_armed:
+        _hot_voice.clear()
+        _hot_email.clear()
+        _hot_email_count.clear()
+        for i in range(6):
+            _email_sent_at.pop(("high", i), None)
+            _email_sent_sev.pop(("high", i), None)
+        if send_command:
+            try:
+                send_command("set_buzzer 1")
+            except Exception:
+                pass
+    else:
+        if send_command:
+            try:
+                send_command("set_buzzer 0")
+            except Exception:
+                pass
+    return f"alarm alerts {'ARMED' if _alarm_armed else 'DISARMED'}"
 
 
 def parse_and_detect(line, now=None):
@@ -199,54 +236,24 @@ def parse_and_detect(line, now=None):
         ev_text = s[1:].strip()
         _events_ring.appendleft(f"{clock(now)}  {ev_text}")
         m = re.match(r"T(\d)\s+(connected|no probe|FAULT|BOARD ERROR|OK)", ev_text, re.I)
-        voice = None
-        incidents = []
         if m:
             idx = int(m[1]) - 1
-            kind = m[2]
-            low = kind.lower()
-            lbl = _ch_label(idx)
-            vlbl = _voice_label(idx)
-            prev = latest["faults"][idx]
+            low = m[2].lower()
             if low in ("connected", "ok"):
                 latest["faults"][idx] = None
                 _none_since.pop(idx, None)
+                _pending_disconnect.pop(idx, None)
                 if idx not in _connected_announced:
-                    _connected_announced.add(idx)
-                    t_val = latest["temps"][idx] if (time.time() - latest["ts"] < 3) else None
-                    t_str = f" ({t_val:.1f}°C)" if t_val is not None else ""
-                    voice = f"{vlbl} is connected."
-                    incidents.append({
-                        "key": ("connect", idx),
-                        "kind": "CONNECTED",
-                        "severity": "CONNECTED",
-                        "idx": idx,
-                        "label": lbl,
-                        "value": t_val,
-                        "rate": None,
-                        "title": f"{lbl} connected{t_str}",
-                        "detail": "Thermocouple probe detected and streaming live telemetry.",
-                    })
+                    _pending_connect.setdefault(idx, now)
             elif low == "no probe":
                 latest["faults"][idx] = "no probe"
-                _connected_announced.discard(idx)
-                if idx in _active_seen and prev != "no probe":
-                    voice = f"Warning. {lbl} was unplugged."
-                    incidents.append({
-                        "key": ("unplug", idx),
-                        "kind": "UNPLUGGED",
-                        "severity": "WARNING",
-                        "idx": idx,
-                        "label": lbl,
-                        "value": None,
-                        "rate": None,
-                        "title": f"{lbl} was unplugged / open circuit",
-                        "detail": "Probe signal dropped after active readings were present. Check K-type plug or wire weld.",
-                    })
+                _pending_connect.pop(idx, None)
+                if idx in _connected_announced:
+                    _pending_disconnect.setdefault(idx, now)
             else:
-                # Track FAULT / BOARD ERROR silently in status & history without boot voice/email floods
-                latest["faults"][idx] = kind.upper()
-        return ("event", ev_text), voice, incidents
+                latest["faults"][idx] = m[2].upper()
+        # Let the debounced temp loop emit clean batched connect/disconnect voice & emails
+        return ("event", ev_text), None, []
 
     m = re.search(r"alarm ([\d.]+) C", s)
     if m:
@@ -273,7 +280,8 @@ def parse_and_detect(line, now=None):
     _live_ring.append((round(now, 3), [None if x is None else round(x, 3) for x in temps]))
 
     limit = latest["alarm"]
-    new_connected_voice = []
+    new_connected = []
+    new_disconnected = []
     new_hot_voice = []
     incidents = []
     for i, t in enumerate(temps):
@@ -282,12 +290,17 @@ def parse_and_detect(line, now=None):
             _hot_email.discard(i)
             _hot_email_count.pop(i, None)
             _hist[i].clear()
+            _pending_connect.pop(i, None)
             if i in _connected_announced:
                 since = _none_since.setdefault(i, now)
-                if now - since >= 4.0:
+                if now - since >= 6.0:
                     _connected_announced.discard(i)
+                    _none_since.pop(i, None)
+                    _pending_disconnect.pop(i, None)
+                    new_disconnected.append(i)
             continue
         _none_since.pop(i, None)
+        _pending_disconnect.pop(i, None)
         _active_seen.add(i)
         latest["faults"][i] = None
         _hist[i].append((now, t))
@@ -295,21 +308,14 @@ def parse_and_detect(line, now=None):
         rate = _channel_rate(i)
 
         if i not in _connected_announced:
-            _connected_announced.add(i)
-            new_connected_voice.append(_voice_label(i))
-            incidents.append({
-                "key": ("connect", i),
-                "kind": "CONNECTED",
-                "severity": "CONNECTED",
-                "idx": i,
-                "label": lbl,
-                "value": t,
-                "rate": rate,
-                "title": f"{lbl} connected ({t:.1f}°C)",
-                "detail": "Thermocouple probe detected and streaming live telemetry.",
-            })
+            first_seen = _pending_connect.setdefault(i, now)
+            # Wait 1.5s so all boot channels batch into 1 voice + 1 email instead of 6 separate ones
+            if now - first_seen >= 1.5:
+                _connected_announced.add(i)
+                _pending_connect.pop(i, None)
+                new_connected.append(i)
 
-        if limit is not None:
+        if _alarm_armed and limit is not None:
             if t > limit:
                 if i not in _hot_voice:
                     _hot_voice.add(i)
@@ -351,7 +357,7 @@ def parse_and_detect(line, now=None):
                         "detail": f"Temperature dropped safely below the {limit:.1f}°C limit.",
                     })
 
-        if rate is not None and (rate >= FAST_CHANGE_C_PER_MIN or rate <= -25.0):
+        if _alarm_armed and rate is not None and (rate >= FAST_CHANGE_C_PER_MIN or rate <= -25.0):
             direction = "Thermal runaway spike" if rate > 0 else "Sudden thermal drop"
             sev = "CRITICAL" if rate >= 15.0 else "WARNING"
             incidents.append({
@@ -366,10 +372,81 @@ def parse_and_detect(line, now=None):
                 "detail": f"Rapid temperature change detected ({rate:+.1f}°C/min).",
             })
 
+    # Also flush any remaining pending connects together once the first channel hits 1.5s
+    if new_connected and _pending_connect:
+        for i in list(_pending_connect):
+            if temps[i] is not None and i not in _connected_announced:
+                _connected_announced.add(i)
+                _pending_connect.pop(i, None)
+                new_connected.append(i)
+        new_connected.sort()
+
     voice_parts = []
-    if new_connected_voice:
-        verb = "is" if len(new_connected_voice) == 1 else "are"
-        voice_parts.append(f"{', '.join(new_connected_voice)} {verb} connected.")
+    if new_connected:
+        v_names = [_voice_label(i) for i in new_connected]
+        verb = "is" if len(v_names) == 1 else "are"
+        voice_parts.append(f"{', '.join(v_names)} {verb} connected.")
+        if len(new_connected) == 1:
+            idx0 = new_connected[0]
+            lbl0 = _ch_label(idx0)
+            t0 = temps[idx0]
+            incidents.append({
+                "key": ("connect", idx0),
+                "kind": "CONNECTED",
+                "severity": "CONNECTED",
+                "idx": idx0,
+                "label": lbl0,
+                "value": t0,
+                "rate": None,
+                "title": f"{lbl0} connected ({t0:.1f}°C)",
+                "detail": "Thermocouple probe detected and streaming live telemetry.",
+            })
+        else:
+            joined = ", ".join(f"{_ch_label(i)} ({temps[i]:.1f}°C)" for i in new_connected)
+            incidents.append({
+                "key": ("connect", -1),
+                "kind": "CONNECTED",
+                "severity": "CONNECTED",
+                "idx": new_connected[0],
+                "label": f"{len(new_connected)} probes",
+                "value": temps[new_connected[0]],
+                "rate": None,
+                "title": f"{len(new_connected)} probes connected",
+                "detail": f"Connected channels: {joined}",
+            })
+
+    if new_disconnected:
+        v_names = [_voice_label(i) for i in new_disconnected]
+        verb = "was" if len(v_names) == 1 else "were"
+        voice_parts.append(f"{', '.join(v_names)} {verb} disconnected.")
+        if len(new_disconnected) == 1:
+            idx0 = new_disconnected[0]
+            lbl0 = _ch_label(idx0)
+            incidents.append({
+                "key": ("unplug", idx0),
+                "kind": "UNPLUGGED",
+                "severity": "WARNING",
+                "idx": idx0,
+                "label": lbl0,
+                "value": None,
+                "rate": None,
+                "title": f"{lbl0} disconnected",
+                "detail": "Thermocouple probe disconnected or open circuit. Check plug or wire weld.",
+            })
+        else:
+            joined = ", ".join(_ch_label(i) for i in new_disconnected)
+            incidents.append({
+                "key": ("unplug", -1),
+                "kind": "UNPLUGGED",
+                "severity": "WARNING",
+                "idx": new_disconnected[0],
+                "label": f"{len(new_disconnected)} probes",
+                "value": None,
+                "rate": None,
+                "title": f"{len(new_disconnected)} probes disconnected",
+                "detail": f"Disconnected channels: {joined}",
+            })
+
     if new_hot_voice:
         voice_parts.append(f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}.")
     voice = " ".join(voice_parts) if voice_parts else None
@@ -847,7 +924,7 @@ def dispatch_incidents_async(incidents):
     for inc in incidents:
         key = inc["key"]
         idx = inc["idx"]
-        eff_cd = 15 if inc["kind"] in ("RECOVERY", "CONNECTED") else cd
+        eff_cd = 15 if inc["kind"] == "RECOVERY" else (30 if inc["kind"] in ("CONNECTED", "UNPLUGGED") else cd)
         last_t = _email_sent_at.get(key, 0.0)
         escalated = inc["severity"] == "CRITICAL" and _email_sent_sev.get(key) != "CRITICAL"
         if inc["kind"] == "HIGH_TEMP":
@@ -1055,6 +1132,7 @@ def set_alarm(celsius):
     value = float(celsius)
     if not 0 <= value <= 1800:
         return "failed: the limit must be between 0 and 1800"
+    set_alarm_armed(True)
     res = to_logger(f"set_alarm {value}")
     if not res.startswith("failed") and latest["alarm"] != value:
         latest["alarm"] = value
@@ -1132,7 +1210,8 @@ def set_wifi(ssid, password):
 
 
 TOOLS = {
-    "set_alarm": (set_alarm, "Change the logger's alarm temperature in deg C", {"celsius": "number"}),
+    "set_alarm": (set_alarm, "Assign the logger's alarm temperature in deg C and arm alarm alerts", {"celsius": "number"}),
+    "set_alarm_armed": (set_alarm_armed, "Enable (arm) or disable (disarm) automatic temperature alarm speech, beeps, and emails", {"armed": "boolean"}),
     "set_buzzer": (set_buzzer, "Mute or unmute the logger's alarm buzzer and speaker siren", {"muted": "boolean"}),
     "set_volume": (set_volume, "Change Pulse speaker volume from 0 to 100 percent", {"percent": "integer"}),
     "trigger_speaker_siren": (trigger_speaker_siren, "Turn ON or OFF the emergency on-off-on-off siren on the speaker",
@@ -1278,7 +1357,7 @@ def _live_summary():
     age = round(time.time() - latest["ts"], 1)
     ch = ", ".join(f"{_ch_label(i)}={'--' if t is None else f'{t:.1f}C'}" for i, t in enumerate(latest["temps"]))
     mail = f"Gmail alerts: {'ON' if _email_cfg['on'] else 'OFF'} -> {_email_cfg['to'] or 'unset'} ({email_transport() or 'unconfigured'})"
-    return f"Live ({age}s ago, alarm={latest['alarm']}C): {ch}\n{mail}"
+    return f"Live ({age}s ago, alarm={latest['alarm']}C, armed={'ON' if _alarm_armed else 'OFF'}): {ch}\n{mail}"
 
 
 def ask(client, model, question):
