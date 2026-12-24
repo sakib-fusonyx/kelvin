@@ -138,6 +138,7 @@ _email_cfg = {
     "cooldown": max(15, min(3600, int(float(_setting("email_cooldown", os.environ.get("ALERT_COOLDOWN_S", "120")) or 120)))),
 }
 _alarm_armed = _setting("alarm_armed", "0") in ("1", "true", "True", "yes")
+_monitored_mask = int(_setting("monitored_mask", "63") or 63)   # bitmask T1..T6 (63 = all 6)
 
 
 def _ch_label(idx):
@@ -230,6 +231,33 @@ def set_alarm_armed(armed):
     return f"alarm alerts {'ARMED' if _alarm_armed else 'DISARMED'}"
 
 
+def set_monitored_channels(channels="all"):
+    """Restrict connect/disconnect/alarm alerts to specific channels like 'T1' or 'T1,T6' or 'all'."""
+    global _monitored_mask
+    txt = str(channels).strip().lower()
+    if txt in ("all", "*", "123456", "reset"):
+        mask = 63
+    else:
+        nums = [int(d) for d in re.findall(r"[1-6]", txt)]
+        if not nums:
+            return "failed: specify channels like 'T1', 'T1, T6', or 'all'"
+        mask = 0
+        for n in nums:
+            mask |= (1 << (n - 1))
+    _monitored_mask = mask
+    run("INSERT OR REPLACE INTO settings VALUES('monitored_mask',?)", (str(mask),))
+    for i in range(6):
+        if not (mask & (1 << i)):
+            _connected_announced.discard(i)
+            _pending_connect.pop(i, None)
+            _pending_disconnect.pop(i, None)
+            _none_since.pop(i, None)
+            _hot_voice.discard(i)
+            _hot_email.discard(i)
+    active_list = [f"T{i + 1}" for i in range(6) if mask & (1 << i)]
+    return f"monitoring {', '.join(active_list)}"
+
+
 def parse_and_detect(line, now=None):
     """Fast in-memory parse + abnormality detection (safe on event loop; no DB writes)."""
     now = now or time.time()
@@ -287,6 +315,17 @@ def parse_and_detect(line, now=None):
     new_hot_voice = []
     incidents = []
     for i, t in enumerate(temps):
+        monitored = bool(_monitored_mask & (1 << i))
+        if not monitored:
+            _hot_voice.discard(i)
+            _hot_email.discard(i)
+            _hot_email_count.pop(i, None)
+            _pending_connect.pop(i, None)
+            _pending_disconnect.pop(i, None)
+            _connected_announced.discard(i)
+            _none_since.pop(i, None)
+            _hist[i].clear()
+            continue
         if t is None:
             _hot_voice.discard(i)
             _hot_email.discard(i)
@@ -295,13 +334,11 @@ def parse_and_detect(line, now=None):
             _pending_connect.pop(i, None)
             if i in _connected_announced:
                 since = _none_since.setdefault(i, now)
-                if now - since >= 8.0:
+                if now - since >= 2.5:
                     _connected_announced.discard(i)
                     _none_since.pop(i, None)
                     _pending_disconnect.pop(i, None)
-                    if now - _last_conn_voice_at.get(("off", i), 0.0) >= 120.0:
-                        _last_conn_voice_at[("off", i)] = now
-                        new_disconnected.append(i)
+                    new_disconnected.append(i)
             continue
         _none_since.pop(i, None)
         _pending_disconnect.pop(i, None)
@@ -313,13 +350,13 @@ def parse_and_detect(line, now=None):
 
         if i not in _connected_announced:
             first_seen = _pending_connect.setdefault(i, now)
-            # Require 4.0s of continuous valid readings so floating/unplugged channel noise never triggers connect
-            if now - first_seen >= 4.0 and len(_hist[i]) >= 6:
+            # Reject floating-input noise: require 4.0s (>= 6 samples) and smooth readings (no >4C step jumps)
+            recent_vals = [v for _, v in list(_hist[i])[-6:]]
+            smooth = len(recent_vals) >= 6 and all(abs(b - a) < 4.0 for a, b in zip(recent_vals, recent_vals[1:]))
+            if now - first_seen >= 4.0 and smooth:
                 _connected_announced.add(i)
                 _pending_connect.pop(i, None)
-                if now - _last_conn_voice_at.get(("on", i), 0.0) >= 120.0:
-                    _last_conn_voice_at[("on", i)] = now
-                    new_connected.append(i)
+                new_connected.append(i)
 
         if _alarm_armed and limit is not None:
             if t > limit:
@@ -381,12 +418,10 @@ def parse_and_detect(line, now=None):
     # Also flush any remaining pending connects together once the first channel hits 4.0s
     if new_connected and _pending_connect:
         for i in list(_pending_connect):
-            if temps[i] is not None and i not in _connected_announced and now - _pending_connect[i] >= 3.0:
+            if temps[i] is not None and i not in _connected_announced and now - _pending_connect[i] >= 1.2:
                 _connected_announced.add(i)
                 _pending_connect.pop(i, None)
-                if now - _last_conn_voice_at.get(("on", i), 0.0) >= 120.0:
-                    _last_conn_voice_at[("on", i)] = now
-                    new_connected.append(i)
+                new_connected.append(i)
         new_connected.sort()
 
     voice_parts = []
@@ -932,7 +967,7 @@ def dispatch_incidents_async(incidents):
     for inc in incidents:
         key = inc["key"]
         idx = inc["idx"]
-        eff_cd = 15 if inc["kind"] == "RECOVERY" else (30 if inc["kind"] in ("CONNECTED", "UNPLUGGED") else cd)
+        eff_cd = 15 if inc["kind"] == "RECOVERY" else (10 if inc["kind"] in ("CONNECTED", "UNPLUGGED") else cd)
         last_t = _email_sent_at.get(key, 0.0)
         escalated = inc["severity"] == "CRITICAL" and _email_sent_sev.get(key) != "CRITICAL"
         if inc["kind"] == "HIGH_TEMP":
@@ -1220,6 +1255,7 @@ def set_wifi(ssid, password):
 TOOLS = {
     "set_alarm": (set_alarm, "Assign the logger's alarm temperature in deg C and arm alarm alerts", {"celsius": "number"}),
     "set_alarm_armed": (set_alarm_armed, "Enable (arm) or disable (disarm) automatic temperature alarm speech, beeps, and emails", {"armed": "boolean"}),
+    "set_monitored_channels": (set_monitored_channels, "Choose which channels can trigger connect/disconnect/alarm alerts (e.g. 'T1', 'T1,T6', or 'all')", {"channels": "string"}),
     "set_buzzer": (set_buzzer, "Mute or unmute the logger's alarm buzzer and speaker siren", {"muted": "boolean"}),
     "set_volume": (set_volume, "Change Pulse speaker volume from 0 to 100 percent", {"percent": "integer"}),
     "trigger_speaker_siren": (trigger_speaker_siren, "Turn ON or OFF the emergency on-off-on-off siren on the speaker",
