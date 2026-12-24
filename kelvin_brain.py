@@ -78,6 +78,7 @@ _connected_announced = set()                          # channels whose connect v
 _none_since = {}                                      # idx -> first ts seen None while previously connected
 _pending_connect = {}                                 # idx -> first ts seen connected (debounced batch)
 _pending_disconnect = {}                              # idx -> first ts seen disconnected (debounced batch)
+_last_conn_voice_at = {}                              # idx -> last ts connect/disconnect voice fired
 _last_conn_email_at = 0.0                             # rate-limit connect/disconnect emails
 _hot_voice = set()                                    # over-limit voice alert hysteresis
 _hot_email = set()                                    # channels currently above alarm limit (awaiting recovery email)
@@ -186,6 +187,7 @@ def reset_session_alerts(keep_connected=False):
     if not keep_connected:
         _active_seen.clear()
         _connected_announced.clear()
+        _last_conn_voice_at.clear()
     _none_since.clear()
     _pending_connect.clear()
     _pending_disconnect.clear()
@@ -293,11 +295,13 @@ def parse_and_detect(line, now=None):
             _pending_connect.pop(i, None)
             if i in _connected_announced:
                 since = _none_since.setdefault(i, now)
-                if now - since >= 6.0:
+                if now - since >= 8.0:
                     _connected_announced.discard(i)
                     _none_since.pop(i, None)
                     _pending_disconnect.pop(i, None)
-                    new_disconnected.append(i)
+                    if now - _last_conn_voice_at.get(("off", i), 0.0) >= 120.0:
+                        _last_conn_voice_at[("off", i)] = now
+                        new_disconnected.append(i)
             continue
         _none_since.pop(i, None)
         _pending_disconnect.pop(i, None)
@@ -309,11 +313,13 @@ def parse_and_detect(line, now=None):
 
         if i not in _connected_announced:
             first_seen = _pending_connect.setdefault(i, now)
-            # Wait 1.5s so all boot channels batch into 1 voice + 1 email instead of 6 separate ones
-            if now - first_seen >= 1.5:
+            # Require 4.0s of continuous valid readings so floating/unplugged channel noise never triggers connect
+            if now - first_seen >= 4.0 and len(_hist[i]) >= 6:
                 _connected_announced.add(i)
                 _pending_connect.pop(i, None)
-                new_connected.append(i)
+                if now - _last_conn_voice_at.get(("on", i), 0.0) >= 120.0:
+                    _last_conn_voice_at[("on", i)] = now
+                    new_connected.append(i)
 
         if _alarm_armed and limit is not None:
             if t > limit:
@@ -372,13 +378,15 @@ def parse_and_detect(line, now=None):
                 "detail": f"Rapid temperature change detected ({rate:+.1f}°C/min).",
             })
 
-    # Also flush any remaining pending connects together once the first channel hits 1.5s
+    # Also flush any remaining pending connects together once the first channel hits 4.0s
     if new_connected and _pending_connect:
         for i in list(_pending_connect):
-            if temps[i] is not None and i not in _connected_announced:
+            if temps[i] is not None and i not in _connected_announced and now - _pending_connect[i] >= 3.0:
                 _connected_announced.add(i)
                 _pending_connect.pop(i, None)
-                new_connected.append(i)
+                if now - _last_conn_voice_at.get(("on", i), 0.0) >= 120.0:
+                    _last_conn_voice_at[("on", i)] = now
+                    new_connected.append(i)
         new_connected.sort()
 
     voice_parts = []
