@@ -78,7 +78,8 @@ _connected_announced = set()                          # channels whose connect v
 _none_since = {}                                      # idx -> first ts seen None while previously connected
 _pending_connect = {}                                 # idx -> first ts seen connected (debounced batch)
 _pending_disconnect = {}                              # idx -> first ts seen disconnected (debounced batch)
-_last_conn_voice_at = {}                              # idx -> last ts connect/disconnect voice fired
+_last_conn_voice_at = {}                              # idx -> last ts connect/disconnect state changed
+_hot_voice_at = {}                                    # idx -> last ts over-limit voice warning fired
 _last_conn_email_at = 0.0                             # rate-limit connect/disconnect emails
 _hot_voice = set()                                    # over-limit voice alert hysteresis
 _hot_email = set()                                    # channels currently above alarm limit (awaiting recovery email)
@@ -189,6 +190,7 @@ def reset_session_alerts(keep_connected=False):
         _active_seen.clear()
         _connected_announced.clear()
         _last_conn_voice_at.clear()
+        _hot_voice_at.clear()
     _none_since.clear()
     _pending_connect.clear()
     _pending_disconnect.clear()
@@ -212,6 +214,7 @@ def set_alarm_armed(armed):
     run("INSERT OR REPLACE INTO settings VALUES('alarm_armed',?)", ("1" if _alarm_armed else "0",))
     if not _alarm_armed:
         _hot_voice.clear()
+        _hot_voice_at.clear()
         _hot_email.clear()
         _hot_email_count.clear()
         for i in range(6):
@@ -258,6 +261,14 @@ def set_monitored_channels(channels="all"):
     return f"monitoring {', '.join(active_list)}"
 
 
+def _not_flapping(idxs, now, gap=60.0):
+    """Drop channels that changed state less than `gap` seconds ago."""
+    ok = [i for i in idxs if now - _last_conn_voice_at.get(i, 0.0) >= gap]
+    for i in idxs:
+        _last_conn_voice_at[i] = now
+    return ok
+
+
 def parse_and_detect(line, now=None):
     """Fast in-memory parse + abnormality detection (safe on event loop; no DB writes)."""
     now = now or time.time()
@@ -291,6 +302,7 @@ def parse_and_detect(line, now=None):
         if latest["alarm"] != new_alarm:
             latest["alarm"] = new_alarm
             _hot_voice.clear()
+            _hot_voice_at.clear()
             _hot_email.clear()
             _hot_email_count.clear()
             for i in range(6):
@@ -362,7 +374,9 @@ def parse_and_detect(line, now=None):
             if t > limit:
                 if i not in _hot_voice:
                     _hot_voice.add(i)
-                    new_hot_voice.append(f"{lbl} is at {t:.0f} degrees")
+                    if now - _hot_voice_at.get(i, 0.0) >= 60.0:
+                        _hot_voice_at[i] = now
+                        new_hot_voice.append(f"{lbl} is at {t:.0f} degrees")
                 if i not in _hot_email:
                     _hot_email.add(i)
                     _hot_email_count[i] = 0
@@ -415,14 +429,8 @@ def parse_and_detect(line, now=None):
                 "detail": f"Rapid temperature change detected ({rate:+.1f}°C/min).",
             })
 
-    # Also flush any remaining pending connects together once the first channel hits 4.0s
-    if new_connected and _pending_connect:
-        for i in list(_pending_connect):
-            if temps[i] is not None and i not in _connected_announced and now - _pending_connect[i] >= 1.2:
-                _connected_announced.add(i)
-                _pending_connect.pop(i, None)
-                new_connected.append(i)
-        new_connected.sort()
+    new_connected = _not_flapping(new_connected, now)
+    new_disconnected = _not_flapping(new_disconnected, now)
 
     voice_parts = []
     if new_connected:
@@ -493,6 +501,8 @@ def parse_and_detect(line, now=None):
     if new_hot_voice:
         voice_parts.append(f"Warning. {', '.join(new_hot_voice)}, above the limit of {limit:.0f}.")
     voice = " ".join(voice_parts) if voice_parts else None
+    if voice:
+        print(f"VOICE: {voice} | line: {s}", flush=True)
     return ("temps", temps), voice, incidents
 
 
@@ -1180,6 +1190,7 @@ def set_alarm(celsius):
     if not res.startswith("failed") and latest["alarm"] != value:
         latest["alarm"] = value
         _hot_voice.clear()
+        _hot_voice_at.clear()
         _hot_email.clear()
         _hot_email_count.clear()
         for i in range(6):
